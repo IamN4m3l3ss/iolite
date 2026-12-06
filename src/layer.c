@@ -26,6 +26,7 @@ void layers_arrange(struct iol_server *server)
 		return;
 	struct iol_output *out = server->output;
 	struct wlr_box full = out->full, usable = out->full;
+	usable.height -= shell_reserved_bottom(server);
 	struct iol_layer_surface *ls;
 
 	/* Surfaces that reserve space go first, so the others see the rest. */

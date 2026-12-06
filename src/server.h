@@ -71,6 +71,7 @@ struct iol_server {
 	struct wl_listener new_layer_surface;
 	struct wl_list layer_surfaces;	/* iol_layer_surface.link */
 
+	struct wlr_foreign_toplevel_manager_v1 *ftl_mgr;	/* app list for iolite-home */
 	struct wl_listener new_decoration;	/* xdg-decoration: always server side */
 	struct wl_listener new_virtual_keyboard;	/* on-screen keyboards */
 
@@ -117,6 +118,8 @@ struct iol_view {
 	struct wlr_scene_tree *tree;
 	bool mapped, fullscreen;
 	struct wlr_xdg_toplevel_decoration_v1 *decoration;
+	struct wlr_foreign_toplevel_handle_v1 *ftl;	/* while mapped */
+	struct wl_listener ftl_activate, ftl_close;
 	struct wl_listener map, unmap, commit, destroy;
 	struct wl_listener request_fullscreen, request_maximize, request_minimize;
 	struct wl_listener set_title, set_app_id;

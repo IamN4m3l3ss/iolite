@@ -54,8 +54,8 @@ static void request_activate(struct wl_listener *listener, void *data)
 	if (!xdg || !xdg->base->data)
 		return;
 	struct iol_view *view = view_from_node(&((struct wlr_scene_tree *)xdg->base->data)->node);
-	if (view)
-		view_focus(view);
+	if (view && view->mapped)
+		shell_activate_view(view->server, view);
 }
 
 static int on_signal(int sig, void *data)
@@ -80,7 +80,7 @@ int main(int argc, char **argv)
 	while ((c = getopt(argc, argv, "s:S:dh")) != -1) {
 		switch (c) {
 		case 's':
-			if (ncmds < 16) cmds[ncmds++] = optarg;
+			if (ncmds < 16 && optarg[0]) cmds[ncmds++] = optarg;
 			break;
 		case 'S':
 			server.scale = strtof(optarg, NULL);
@@ -165,6 +165,7 @@ int main(int argc, char **argv)
 	struct wl_event_source *sigint = wl_event_loop_add_signal(loop, SIGINT, on_signal, &server);
 
 	wlr_log(WLR_INFO, "iolite-wm on WAYLAND_DISPLAY=%s, scale %.2f", socket, server.scale);
+	shell_ready(&server);
 	for (int i = 0; i < ncmds; i++)
 		spawn(cmds[i]);
 

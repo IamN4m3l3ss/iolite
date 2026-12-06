@@ -6,6 +6,7 @@
  * for fullscreen. One app is on top and focused; the rest wait behind it.
  */
 #include <stdlib.h>
+#include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/edges.h>
@@ -69,8 +70,13 @@ void view_focus(struct iol_view *view)
 		return;
 	struct iol_server *server = view->server;
 	struct iol_view *prev = view_top(server);
-	if (prev && prev != view)
+	if (prev && prev != view) {
 		wlr_xdg_toplevel_set_activated(prev->xdg, false);
+		if (prev->ftl)
+			wlr_foreign_toplevel_handle_v1_set_activated(prev->ftl, false);
+	}
+	if (view->ftl)
+		wlr_foreign_toplevel_handle_v1_set_activated(view->ftl, true);
 
 	wlr_scene_node_raise_to_top(&view->tree->node);
 	wl_list_remove(&view->link);
@@ -85,10 +91,48 @@ void view_close(struct iol_view *view)
 		wlr_xdg_toplevel_send_close(view->xdg);
 }
 
+static void ftl_activate(struct wl_listener *listener, void *data)
+{
+	struct iol_view *view = wl_container_of(listener, view, ftl_activate);
+	shell_activate_view(view->server, view);
+}
+
+static void ftl_close(struct wl_listener *listener, void *data)
+{
+	struct iol_view *view = wl_container_of(listener, view, ftl_close);
+	view_close(view);
+}
+
+static void ftl_create(struct iol_view *view)
+{
+	view->ftl = wlr_foreign_toplevel_handle_v1_create(view->server->ftl_mgr);
+	if (!view->ftl)
+		return;
+	if (view->xdg->title)
+		wlr_foreign_toplevel_handle_v1_set_title(view->ftl, view->xdg->title);
+	if (view->xdg->app_id)
+		wlr_foreign_toplevel_handle_v1_set_app_id(view->ftl, view->xdg->app_id);
+	view->ftl_activate.notify = ftl_activate;
+	wl_signal_add(&view->ftl->events.request_activate, &view->ftl_activate);
+	view->ftl_close.notify = ftl_close;
+	wl_signal_add(&view->ftl->events.request_close, &view->ftl_close);
+}
+
+static void ftl_destroy(struct iol_view *view)
+{
+	if (!view->ftl)
+		return;
+	wl_list_remove(&view->ftl_activate.link);
+	wl_list_remove(&view->ftl_close.link);
+	wlr_foreign_toplevel_handle_v1_destroy(view->ftl);
+	view->ftl = NULL;
+}
+
 static void view_map(struct wl_listener *listener, void *data)
 {
 	struct iol_view *view = wl_container_of(listener, view, map);
 	view->mapped = true;
+	ftl_create(view);
 	wl_list_insert(&view->server->views, &view->link);
 	wlr_log(WLR_INFO, "app mapped: %s (%s)",
 		view->xdg->app_id ? view->xdg->app_id : "?",
@@ -104,6 +148,7 @@ static void view_unmap(struct wl_listener *listener, void *data)
 	bool was_top = view_top(server) == view;
 
 	view->mapped = false;
+	ftl_destroy(view);
 	wl_list_remove(&view->link);
 	shell_view_unmapped(server, view);
 	if (was_top) {
@@ -156,8 +201,19 @@ static void view_request_minimize(struct wl_listener *listener, void *data)
 	view_request_noop(listener, view->xdg);
 }
 
-static void view_set_title(struct wl_listener *listener, void *data) {}
-static void view_set_app_id(struct wl_listener *listener, void *data) {}
+static void view_set_title(struct wl_listener *listener, void *data)
+{
+	struct iol_view *view = wl_container_of(listener, view, set_title);
+	if (view->ftl && view->xdg->title)
+		wlr_foreign_toplevel_handle_v1_set_title(view->ftl, view->xdg->title);
+}
+
+static void view_set_app_id(struct wl_listener *listener, void *data)
+{
+	struct iol_view *view = wl_container_of(listener, view, set_app_id);
+	if (view->ftl && view->xdg->app_id)
+		wlr_foreign_toplevel_handle_v1_set_app_id(view->ftl, view->xdg->app_id);
+}
 
 static void view_destroy(struct wl_listener *listener, void *data)
 {
@@ -343,6 +399,8 @@ void view_init(struct iol_server *server)
 	wl_signal_add(&server->xdg_shell->events.new_toplevel, &server->new_xdg_toplevel);
 	server->new_xdg_popup.notify = new_xdg_popup;
 	wl_signal_add(&server->xdg_shell->events.new_popup, &server->new_xdg_popup);
+
+	server->ftl_mgr = wlr_foreign_toplevel_manager_v1_create(server->display);
 
 	struct wlr_xdg_decoration_manager_v1 *deco_mgr =
 		wlr_xdg_decoration_manager_v1_create(server->display);

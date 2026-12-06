@@ -11,6 +11,7 @@ add_project_arguments(
 
 wlroots = dependency('wlroots-0.20')
 wayland_server = dependency('wayland-server')
+wayland_client = dependency('wayland-client')
 wayland_protos = dependency('wayland-protocols')
 xkbcommon = dependency('xkbcommon')
 
@@ -36,4 +37,32 @@ executable('iolite-wm',
   'src/input.c', 'src/shell.c',
   protocol_headers,
   dependencies: [wlroots, wayland_server, xkbcommon],
+  install: true)
+
+# iolite-home: home screen, app drawer, running apps (a layer-shell client)
+client_protocols = [
+  wp_dir / 'stable/xdg-shell/xdg-shell.xml',
+  'protocol/wlr-layer-shell-unstable-v1.xml',
+  'protocol/wlr-foreign-toplevel-management-unstable-v1.xml',
+]
+client_src = []
+foreach xml : client_protocols
+  client_src += custom_target(
+    xml.underscorify() + '_client_h',
+    input: xml,
+    output: '@BASENAME@-client-protocol.h',
+    command: [scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+  client_src += custom_target(
+    xml.underscorify() + '_client_c',
+    input: xml,
+    output: '@BASENAME@-protocol.c',
+    command: [scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+endforeach
+
+cc = meson.get_compiler('c')
+executable('iolite-home',
+  'home/iolite-home.c',
+  client_src,
+  c_args: ['-Wno-sign-compare', '-Wno-unused-function'],
+  dependencies: [wayland_client, cc.find_library('m')],
   install: true)

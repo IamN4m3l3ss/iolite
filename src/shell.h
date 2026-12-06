@@ -13,12 +13,22 @@
 void shell_init(struct iol_server *server);
 void shell_destroy(struct iol_server *server);
 
+/* The compositor is up and WAYLAND_DISPLAY is set: start shell clients. */
+void shell_ready(struct iol_server *server);
+
+/* Logical px at the bottom of the panel kept free for the shell (the gesture
+ * bar). Apps and layer-shell surfaces (keyboard, home) are laid out above. */
+int shell_reserved_bottom(struct iol_server *server);
+
 /* The panel's full/usable area changed (startup, layer-shell exclusive zones). */
 void shell_output_changed(struct iol_server *server);
 
 /* App windows. */
 void shell_view_mapped(struct iol_server *server, struct iol_view *view);
 void shell_view_unmapped(struct iol_server *server, struct iol_view *view);
+
+/* Something asked for this app to come forward (running apps, activation). */
+void shell_activate_view(struct iol_server *server, struct iol_view *view);
 
 /* Hardware keys (gpio-keys: KEY_POWER, KEY_VOLUMEUP, KEY_VOLUMEDOWN). keycode is
  * the evdev code from <linux/input-event-codes.h>. */
