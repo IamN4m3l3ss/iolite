@@ -6,6 +6,7 @@
  * for fullscreen. One app is on top and focused; the rest wait behind it.
  */
 #include <stdlib.h>
+#include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/edges.h>
 #include <wlr/util/log.h>
@@ -120,6 +121,9 @@ static void view_commit(struct wl_listener *listener, void *data)
 	/* The first commit needs a configure before the app can map. */
 	if (view->xdg->base->initial_commit) {
 		view->fullscreen = view->xdg->requested.fullscreen;
+		if (view->decoration)
+			wlr_xdg_toplevel_decoration_v1_set_mode(view->decoration,
+				WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 		view_configure(view);
 	}
 }
@@ -200,6 +204,58 @@ static void new_xdg_toplevel(struct wl_listener *listener, void *data)
 	wl_signal_add(&xdg->events.set_title, &view->set_title);
 	view->set_app_id.notify = view_set_app_id;
 	wl_signal_add(&xdg->events.set_app_id, &view->set_app_id);
+}
+
+/* ---- xdg-decoration: we draw no title bars, so ask apps for none ---- */
+
+struct iol_decoration {
+	struct wlr_xdg_toplevel_decoration_v1 *deco;
+	struct wl_listener request_mode, destroy;
+};
+
+static void deco_apply(struct wlr_xdg_toplevel_decoration_v1 *deco)
+{
+	if (deco->toplevel->base->initialized)
+		wlr_xdg_toplevel_decoration_v1_set_mode(deco,
+			WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+
+static struct iol_view *deco_view(struct wlr_xdg_toplevel_decoration_v1 *deco)
+{
+	struct wlr_scene_tree *tree = deco->toplevel->base->data;
+	return tree ? tree->node.data : NULL;
+}
+
+static void deco_request_mode(struct wl_listener *listener, void *data)
+{
+	struct iol_decoration *d = wl_container_of(listener, d, request_mode);
+	deco_apply(d->deco);
+}
+
+static void deco_destroy(struct wl_listener *listener, void *data)
+{
+	struct iol_decoration *d = wl_container_of(listener, d, destroy);
+	struct iol_view *view = deco_view(d->deco);
+	if (view && view->decoration == d->deco)
+		view->decoration = NULL;
+	wl_list_remove(&d->request_mode.link);
+	wl_list_remove(&d->destroy.link);
+	free(d);
+}
+
+static void new_decoration(struct wl_listener *listener, void *data)
+{
+	struct wlr_xdg_toplevel_decoration_v1 *deco = data;
+	struct iol_decoration *d = calloc(1, sizeof(*d));
+	d->deco = deco;
+	struct iol_view *view = deco_view(deco);
+	if (view)
+		view->decoration = deco;
+	d->request_mode.notify = deco_request_mode;
+	wl_signal_add(&deco->events.request_mode, &d->request_mode);
+	d->destroy.notify = deco_destroy;
+	wl_signal_add(&deco->events.destroy, &d->destroy);
+	deco_apply(deco);
 }
 
 /* ---- popups (menus, tooltips) of apps and of layer-shell surfaces ---- */
@@ -287,4 +343,9 @@ void view_init(struct iol_server *server)
 	wl_signal_add(&server->xdg_shell->events.new_toplevel, &server->new_xdg_toplevel);
 	server->new_xdg_popup.notify = new_xdg_popup;
 	wl_signal_add(&server->xdg_shell->events.new_popup, &server->new_xdg_popup);
+
+	struct wlr_xdg_decoration_manager_v1 *deco_mgr =
+		wlr_xdg_decoration_manager_v1_create(server->display);
+	server->new_decoration.notify = new_decoration;
+	wl_signal_add(&deco_mgr->events.new_toplevel_decoration, &server->new_decoration);
 }

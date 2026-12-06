@@ -11,9 +11,12 @@
 #include <wlr/types/wlr_primary_selection.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_touch.h>
+#include <wlr/types/wlr_virtual_keyboard_v1.h>
 #include <wlr/util/log.h>
 #include "server.h"
 #include "shell.h"
+
+static void update_caps(struct iol_server *server);
 
 /* Topmost surface at a layout point, with surface-local coordinates. */
 struct wlr_surface *surface_at(struct iol_server *server, double lx, double ly,
@@ -79,22 +82,28 @@ static void kb_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&kb->key.link);
 	wl_list_remove(&kb->destroy.link);
 	wl_list_remove(&kb->link);
+	struct iol_server *server = kb->server;
 	free(kb);
+	update_caps(server);
 }
 
-static void new_keyboard(struct iol_server *server, struct wlr_input_device *dev)
+/* virtual: an on-screen keyboard client that brings its own keymap */
+static void new_keyboard(struct iol_server *server, struct wlr_input_device *dev, bool virtual)
 {
 	struct wlr_keyboard *wk = wlr_keyboard_from_input_device(dev);
 	struct iol_keyboard *kb = calloc(1, sizeof(*kb));
 	kb->server = server;
 	kb->wlr_keyboard = wk;
 
-	struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-	struct xkb_keymap *map = xkb_keymap_new_from_names(ctx, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
-	wlr_keyboard_set_keymap(wk, map);
-	xkb_keymap_unref(map);
-	xkb_context_unref(ctx);
-	wlr_keyboard_set_repeat_info(wk, 25, 600);
+	if (!virtual) {
+		struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+		struct xkb_keymap *map = xkb_keymap_new_from_names(ctx, NULL,
+								   XKB_KEYMAP_COMPILE_NO_FLAGS);
+		wlr_keyboard_set_keymap(wk, map);
+		xkb_keymap_unref(map);
+		xkb_context_unref(ctx);
+		wlr_keyboard_set_repeat_info(wk, 25, 600);
+	}
 
 	kb->modifiers.notify = kb_modifiers;
 	wl_signal_add(&wk->events.modifiers, &kb->modifiers);
@@ -271,7 +280,7 @@ static void new_input(struct wl_listener *listener, void *data)
 
 	switch (dev->type) {
 	case WLR_INPUT_DEVICE_KEYBOARD:
-		new_keyboard(server, dev);
+		new_keyboard(server, dev, false);
 		break;
 	case WLR_INPUT_DEVICE_TOUCH:
 		wlr_cursor_attach_input_device(server->cursor, dev);
@@ -288,7 +297,20 @@ static void new_input(struct wl_listener *listener, void *data)
 		break;
 	}
 	wlr_log(WLR_INFO, "input: %s (type %d)", dev->name ? dev->name : "?", dev->type);
+	update_caps(server);
+}
 
+static void new_virtual_keyboard(struct wl_listener *listener, void *data)
+{
+	struct iol_server *server = wl_container_of(listener, server, new_virtual_keyboard);
+	struct wlr_virtual_keyboard_v1 *vk = data;
+	new_keyboard(server, &vk->keyboard.base, true);
+	wlr_log(WLR_INFO, "input: virtual keyboard");
+	update_caps(server);
+}
+
+static void update_caps(struct iol_server *server)
+{
 	uint32_t caps = 0;
 	if (!wl_list_empty(&server->keyboards))
 		caps |= WL_SEAT_CAPABILITY_KEYBOARD;
@@ -319,6 +341,11 @@ void input_init(struct iol_server *server)
 	server->seat = wlr_seat_create(server->display, "seat0");
 	server->cursor = wlr_cursor_create();
 	wlr_cursor_attach_output_layout(server->cursor, server->output_layout);
+
+	struct wlr_virtual_keyboard_manager_v1 *vk_mgr =
+		wlr_virtual_keyboard_manager_v1_create(server->display);
+	server->new_virtual_keyboard.notify = new_virtual_keyboard;
+	wl_signal_add(&vk_mgr->events.new_virtual_keyboard, &server->new_virtual_keyboard);
 
 	server->new_input.notify = new_input;
 	wl_signal_add(&server->backend->events.new_input, &server->new_input);

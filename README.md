@@ -36,6 +36,11 @@ boot yet: `systemctl enable iolite-wm` when it should be the default.
 Options: `-s CMD` (repeatable) runs apps at start, `-S SCALE` or `IOLITE_SCALE`
 (default 3: the 1440x3040 panel is 480x1013 logical), `-d` debug log.
 `IOLITE_HOME_CMD` is what the placeholder home screen launches on tap.
+Local overrides go in `/etc/iolite-wm.env` on the phone (`IOLITE_START`,
+`IOLITE_SCALE`, `PAN_MESA_DEBUG`, `WLR_*`).
+
+Placeholder gestures (shell.c): swipe up from the bar = home, sideways along
+the bar = previous/older app, tap the bar = on-screen keyboard (wvkbd).
 
 ## The display
 
@@ -47,6 +52,7 @@ compositor will not need to change for that.
 
 ## Not there yet
 
-- on-screen keyboard: needs `text-input-v3` + `input-method-v2` (wlroots has both)
+- automatic keyboard show/hide: needs `text-input-v3` + `input-method-v2` (wlroots has both);
+  today the bar tap toggles wvkbd, which types through `virtual-keyboard-v1`
 - screen off / brightness / idle (needs the display driver; the shell can fake "off" with a black rect)
 - rotation, xdg-decoration, XWayland, session lock

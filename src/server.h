@@ -71,6 +71,9 @@ struct iol_server {
 	struct wl_listener new_layer_surface;
 	struct wl_list layer_surfaces;	/* iol_layer_surface.link */
 
+	struct wl_listener new_decoration;	/* xdg-decoration: always server side */
+	struct wl_listener new_virtual_keyboard;	/* on-screen keyboards */
+
 	struct wlr_xdg_activation_v1 *activation;
 	struct wl_listener request_activate;
 
@@ -113,6 +116,7 @@ struct iol_view {
 	struct wlr_xdg_toplevel *xdg;
 	struct wlr_scene_tree *tree;
 	bool mapped, fullscreen;
+	struct wlr_xdg_toplevel_decoration_v1 *decoration;
 	struct wl_listener map, unmap, commit, destroy;
 	struct wl_listener request_fullscreen, request_maximize, request_minimize;
 	struct wl_listener set_title, set_app_id;

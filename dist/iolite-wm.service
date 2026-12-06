@@ -23,7 +23,10 @@ WorkingDirectory=~
 Environment=LANG=C.UTF-8
 Environment=IOLITE_DEBUG_FPS=1
 Environment=IOLITE_HOME_CMD=gtk4-widget-factory
-ExecStart=/usr/local/bin/iolite-wm -s foot
+Environment=IOLITE_START=foot
+# local overrides (IOLITE_START, IOLITE_SCALE, PAN_MESA_DEBUG, WLR_* ...)
+EnvironmentFile=-/etc/iolite-wm.env
+ExecStart=/usr/local/bin/iolite-wm -s ${IOLITE_START}
 Restart=on-failure
 RestartSec=2
 
