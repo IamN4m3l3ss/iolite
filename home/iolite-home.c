@@ -15,7 +15,9 @@
  *   ~/.config/iolite/home-hidden   apps to leave out
  *
  * Software rendered into wl_shm buffers at the output's buffer scale, with
- * the same palette and stb_truetype text as the rest of iolite.
+ * the same palette and stb_truetype text as the rest of iolite. App icons come
+ * from the hicolor theme and pixmaps (SVG via librsvg, PNG via cairo); apps
+ * without one get a ring with their initial.
  */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -36,6 +38,8 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <cairo.h>
+#include <librsvg/rsvg.h>
 #include <wayland-client.h>
 #include "wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
@@ -240,7 +244,7 @@ static void text_fit(int x, int y, int fi, int size, uint32_t c, int align, cons
 
 /* ------------------------------------------------------------------- apps */
 
-struct app { char *id, *name, *exec; bool terminal; };
+struct app { char *id, *name, *exec, *icon, *wmclass; bool terminal; };
 static struct app *apps;
 static int napps;
 
@@ -315,7 +319,7 @@ static void load_desktop(const char *dir, const char *file)
 	snprintf(p, sizeof(p), "%s/%s", dir, file);
 	FILE *f = fopen(p, "r");
 	if (!f) return;
-	char name[256] = "", exec[1024] = "";
+	char name[256] = "", exec[1024] = "", icon[256] = "", wmclass[256] = "";
 	bool in_entry = false, app = false, nodisplay = false, terminal = false;
 	while (fgets(line, sizeof(line), f)) {
 		line[strcspn(line, "\r\n")] = 0;
@@ -330,12 +334,16 @@ static void load_desktop(const char *dir, const char *file)
 		else if (!strcmp(k, "Type")) app = !strcmp(v, "Application");
 		else if (!strcmp(k, "NoDisplay") || !strcmp(k, "Hidden")) nodisplay |= !strcmp(v, "true");
 		else if (!strcmp(k, "Terminal")) terminal = !strcmp(v, "true");
+		else if (!strcmp(k, "Icon")) snprintf(icon, sizeof(icon), "%s", v);
+		else if (!strcmp(k, "StartupWMClass")) snprintf(wmclass, sizeof(wmclass), "%s", v);
 	}
 	fclose(f);
-	if (!app || nodisplay || !name[0] || !exec[0])
+	/* terminal programs (vim, htop, ...) belong in the terminal, not here */
+	if (!app || nodisplay || terminal || !name[0] || !exec[0])
 		return;
 	apps = realloc(apps, (napps + 1) * sizeof(*apps));
-	apps[napps++] = (struct app){ strdup(id), strdup(name), clean_exec(exec), terminal };
+	apps[napps++] = (struct app){ strdup(id), strdup(name), clean_exec(exec), strdup(icon),
+				      strdup(wmclass), terminal };
 }
 
 static int app_cmp(const void *a, const void *b)
@@ -347,6 +355,7 @@ static void load_apps(void)
 {
 	for (int i = 0; i < napps; i++) {
 		free(apps[i].id); free(apps[i].name); free(apps[i].exec);
+		free(apps[i].icon); free(apps[i].wmclass);
 	}
 	napps = 0;
 	char user[512];
@@ -379,6 +388,135 @@ static void launch(const struct app *a)
 	}
 	if (pid > 0) waitpid(pid, NULL, 0);
 	fprintf(stderr, "iolite-home: launch %s: %s\n", a->id, cmd);
+}
+
+/* ------------------------------------------------------------------ icons */
+
+struct icon { char *name; int size; uint32_t *argb; };	/* premultiplied, size x size */
+static struct icon *icons;
+static int nicons;
+
+static void icons_flush(void)
+{
+	for (int i = 0; i < nicons; i++) {
+		free(icons[i].name);
+		free(icons[i].argb);
+	}
+	nicons = 0;
+}
+
+static bool exists(const char *p)
+{
+	return access(p, R_OK) == 0;
+}
+
+/* The best file for an icon name: scalable first, then the biggest PNG. */
+static bool icon_path(const char *name, char *out, size_t n)
+{
+	if (name[0] == '/') {
+		snprintf(out, n, "%s", name);
+		return exists(out);
+	}
+	static const int sizes[] = { 512, 256, 192, 128, 96, 72, 64, 48, 36, 32, 24 };
+	char user[512];
+	snprintf(user, sizeof(user), "%s/.local/share/icons", getenv("HOME") ? getenv("HOME") : "");
+	const char *bases[] = { user, "/usr/local/share/icons", "/usr/share/icons", NULL };
+	for (int b = 0; bases[b]; b++) {
+		snprintf(out, n, "%s/hicolor/scalable/apps/%s.svg", bases[b], name);
+		if (exists(out)) return true;
+		for (size_t k = 0; k < sizeof(sizes) / sizeof(*sizes); k++) {
+			snprintf(out, n, "%s/hicolor/%dx%d/apps/%s.png", bases[b], sizes[k], sizes[k], name);
+			if (exists(out)) return true;
+		}
+	}
+	snprintf(out, n, "/usr/share/pixmaps/%s.svg", name);
+	if (exists(out)) return true;
+	snprintf(out, n, "/usr/share/pixmaps/%s.png", name);
+	return exists(out);
+}
+
+static uint32_t *icon_render(const char *path, int size)
+{
+	cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
+	cairo_t *cr = cairo_create(surf);
+	bool ok = false;
+	size_t l = strlen(path);
+	if (l > 4 && !strcmp(path + l - 4, ".svg")) {
+		RsvgHandle *h = rsvg_handle_new_from_file(path, NULL);
+		if (h) {
+			RsvgRectangle vp = { 0, 0, size, size };
+			ok = rsvg_handle_render_document(h, cr, &vp, NULL);
+			g_object_unref(h);
+		}
+	} else {
+		cairo_surface_t *img = cairo_image_surface_create_from_png(path);
+		if (cairo_surface_status(img) == CAIRO_STATUS_SUCCESS) {
+			int w = cairo_image_surface_get_width(img), h = cairo_image_surface_get_height(img);
+			double sc = (double)size / (w > h ? w : h);
+			cairo_scale(cr, sc, sc);
+			cairo_set_source_surface(cr, img, (size / sc - w) / 2, (size / sc - h) / 2);
+			cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+			cairo_paint(cr);
+			ok = true;
+		}
+		cairo_surface_destroy(img);
+	}
+	cairo_destroy(cr);
+	cairo_surface_flush(surf);
+	uint32_t *argb = NULL;
+	if (ok) {
+		int stride = cairo_image_surface_get_stride(surf);
+		unsigned char *data = cairo_image_surface_get_data(surf);
+		argb = malloc((size_t)size * size * 4);
+		for (int y = 0; y < size; y++)
+			memcpy(argb + y * size, data + y * stride, size * 4);
+	}
+	cairo_surface_destroy(surf);
+	return argb;
+}
+
+/* Cached by name and pixel size; NULL (also cached) when there is none. */
+static uint32_t *icon_get(const char *name, int size)
+{
+	if (!name || !*name)
+		return NULL;
+	for (int i = 0; i < nicons; i++)
+		if (icons[i].size == size && !strcmp(icons[i].name, name))
+			return icons[i].argb;
+	char path[768];
+	uint32_t *argb = icon_path(name, path, sizeof(path)) ? icon_render(path, size) : NULL;
+	icons = realloc(icons, (nicons + 1) * sizeof(*icons));
+	icons[nicons++] = (struct icon){ strdup(name), size, argb };
+	return argb;
+}
+
+static void blit_icon(const uint32_t *src, int size, int x0, int y0)
+{
+	for (int y = 0; y < size; y++) {
+		if ((unsigned)(y0 + y) >= (unsigned)H) continue;
+		for (int x = 0; x < size; x++) {
+			uint32_t s = src[y * size + x];
+			unsigned a = s >> 24;
+			if (!a || (unsigned)(x0 + x) >= (unsigned)W) continue;
+			uint32_t *d = &px[(y0 + y) * W + x0 + x];
+			if (a == 255) { *d = s & 0xffffff; continue; }
+			unsigned r = (s >> 16 & 255) + (*d >> 16 & 255) * (255 - a) / 255;
+			unsigned g = (s >> 8 & 255) + (*d >> 8 & 255) * (255 - a) / 255;
+			unsigned b = (s & 255) + (*d & 255) * (255 - a) / 255;
+			*d = r << 16 | g << 8 | b;
+		}
+	}
+}
+
+/* The app a running window belongs to, by app_id. */
+static struct app *app_for(const char *app_id)
+{
+	if (!app_id)
+		return NULL;
+	for (int i = 0; i < napps; i++)
+		if (!strcmp(apps[i].id, app_id) || !strcasecmp(apps[i].wmclass, app_id))
+			return &apps[i];
+	return NULL;
 }
 
 /* Pinned apps: ~/.config/iolite/home-dock in file order, else a terminal
@@ -548,8 +686,14 @@ static int hit(double x, double y)
 
 /* ---- drawing ---- */
 
-static void draw_icon(double cx, double cy, const char *name, uint32_t ring_c)
+static void draw_icon(double cx, double cy, const char *icon, const char *name, uint32_t ring_c)
 {
+	int size = U(2 * ICON_R + 4);
+	uint32_t *argb = icon_get(icon, size);
+	if (argb) {
+		blit_icon(argb, size, U(cx) - size / 2, U(cy) - size / 2);
+		return;
+	}
 	ring(U(cx), U(cy), U(ICON_R), U(2.5f), ring_c);
 	char initial[8] = { 0 };
 	const char *n = name;
@@ -564,7 +708,7 @@ static void draw_app(int i, double x0, double y0)
 	double cw = cell_w();
 	if (i == pressed)
 		rrect(U(x0 + 4), U(y0 - 4), U(cw - 8), U(ROW_H - 8), U(14), C_CARD);
-	draw_icon(x0 + cw / 2, y0 + ICON_R + 6, apps[i].name, C_VIOLET);
+	draw_icon(x0 + cw / 2, y0 + ICON_R + 6, apps[i].icon, apps[i].name, C_VIOLET);
 	text_fit(U(x0 + cw / 2), U(y0 + 2 * ICON_R + 30), F_SANS, U(NAME_PT), C_FG, AL_CENTER,
 		 apps[i].name, U(cw - 10));
 }
@@ -618,8 +762,10 @@ static void draw_recents(void)
 		      i == pressed && !drag_h ? mix(C_CARD, C_LINE, 160) : card);
 		const char *name = tops[i].title && *tops[i].title ? tops[i].title :
 				   tops[i].app_id ? tops[i].app_id : "?";
+		struct app *app = app_for(tops[i].app_id);
 		draw_icon(MARGIN + dx + 18 + ICON_R, y0 + CARD_H / 2.0,
-			  tops[i].app_id && *tops[i].app_id ? tops[i].app_id : name,
+			  app ? app->icon : tops[i].app_id,
+			  app ? app->name : tops[i].app_id && *tops[i].app_id ? tops[i].app_id : name,
 			  tops[i].active ? C_VIOLET : C_INFO);
 		int tx = U(MARGIN + dx + 36 + 2 * ICON_R);
 		text_fit(tx, U(y0 + CARD_H / 2.0 - 4), F_BOLD, U(16), C_FG, AL_LEFT, name,
@@ -684,6 +830,7 @@ static void surface_preferred_scale(void *d, struct wl_surface *s, int32_t f)
 	if (f > 0 && f != scale) {
 		scale = f;
 		glyphs_flush();
+		icons_flush();
 		dirty = true;
 	}
 }
@@ -806,7 +953,8 @@ static void touch_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t ti
 	scroll0 = scroll;
 	dragging = drag_h = false;
 	pressed = hit(t_x0, t_y0);
-	dirty = true;
+	if (pressed >= 0)
+		dirty = true;
 }
 
 static void touch_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id,
@@ -821,15 +969,23 @@ static void touch_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id,
 		dragging = true;
 		/* sideways on a recents card = dismiss drag; else drop the press */
 		drag_h = mode == RECENTS && pressed >= 0 && pressed < 1000 && fabs(dx) > fabs(dy);
-		if (!drag_h)
+		if (!drag_h && pressed >= 0) {
 			pressed = -1;
+			dirty = true;
+		}
 	}
+	/* redraw only when the picture changes: each frame is a full repaint */
 	if (dragging && mode == DRAWER) {
 		double sc = scroll0 - dy;
 		int m = max_scroll();
-		scroll = sc < 0 ? 0 : sc > m ? m : sc;
+		sc = sc < 0 ? 0 : sc > m ? m : sc;
+		if ((int)(sc * scale) != (int)(scroll * scale)) {
+			scroll = sc;
+			dirty = true;
+		}
 	}
-	dirty = true;
+	if (drag_h)
+		dirty = true;
 }
 
 static void touch_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, int32_t id)

@@ -64,5 +64,6 @@ executable('iolite-home',
   'home/iolite-home.c',
   client_src,
   c_args: ['-Wno-sign-compare', '-Wno-unused-function'],
-  dependencies: [wayland_client, cc.find_library('m')],
+  dependencies: [wayland_client, dependency('cairo'), dependency('librsvg-2.0'),
+                 cc.find_library('m')],
   install: true)

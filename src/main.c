@@ -35,6 +35,12 @@ void spawn(const char *cmd)
 	if (pid == 0) {
 		/* double fork: the app is reparented to init, never a zombie here */
 		setsid();
+		/* the event loop blocks SIGTERM/SIGINT (signalfd) and ignores SIGPIPE:
+		 * apps must not inherit that, or nothing can kill them politely */
+		sigset_t none;
+		sigemptyset(&none);
+		sigprocmask(SIG_SETMASK, &none, NULL);
+		signal(SIGPIPE, SIG_DFL);
 		if (fork() == 0) {
 			execl("/bin/sh", "/bin/sh", "-c", cmd, (char *)NULL);
 			_exit(127);

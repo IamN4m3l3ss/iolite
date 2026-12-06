@@ -33,23 +33,52 @@ void output_get_usable(struct iol_server *server, struct wlr_box *box)
 static void output_frame(struct wl_listener *listener, void *data)
 {
 	struct iol_output *out = wl_container_of(listener, out, frame);
-	struct timespec now;
+	struct timespec t0, now;
 
-	/* Renders only if something is damaged, then commits to the panel. */
-	if (wlr_scene_output_commit(out->scene_output, NULL))
-		out->frames++;
+	/* Renders only if something is damaged, then commits to the panel
+	 * (on simpledrm the commit copies the damage to the framebuffer). */
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	bool committed = wlr_scene_output_commit(out->scene_output, NULL);
 	clock_gettime(CLOCK_MONOTONIC, &now);
+	if (committed) {
+		out->commit_at = now;
+		double ms = (now.tv_sec - t0.tv_sec) * 1e3 + (now.tv_nsec - t0.tv_nsec) / 1e6;
+		out->frames++;
+		out->commit_ms_sum += ms;
+		if (ms > out->commit_ms_max)
+			out->commit_ms_max = ms;
+	}
 	wlr_scene_output_send_frame_done(out->scene_output, &now);
 
 	if (out->server->debug_fps) {
 		double dt = (now.tv_sec - out->fps_since.tv_sec) +
 			    (now.tv_nsec - out->fps_since.tv_nsec) / 1e9;
 		if (dt >= 5.0) {
-			wlr_log(WLR_INFO, "fps: %.1f committed frames/s", out->frames / dt);
-			out->frames = 0;
+			if (out->frames)
+				wlr_log(WLR_INFO, "fps: %.1f committed frames/s, render+commit avg %.1f max %.1f ms, "
+					"to panel avg %.1f max %.1f ms",
+					out->frames / dt, out->commit_ms_sum / out->frames, out->commit_ms_max,
+					out->presents ? out->present_ms_sum / out->presents : 0, out->present_ms_max);
+			out->frames = out->presents = 0;
+			out->commit_ms_sum = out->commit_ms_max = 0;
+			out->present_ms_sum = out->present_ms_max = 0;
 			out->fps_since = now;
 		}
 	}
+}
+
+/* The frame reached the panel (simpledrm: its copy finished). */
+static void output_present(struct wl_listener *listener, void *data)
+{
+	struct iol_output *out = wl_container_of(listener, out, present);
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	double ms = (now.tv_sec - out->commit_at.tv_sec) * 1e3 +
+		    (now.tv_nsec - out->commit_at.tv_nsec) / 1e6;
+	out->presents++;
+	out->present_ms_sum += ms;
+	if (ms > out->present_ms_max)
+		out->present_ms_max = ms;
 }
 
 static void output_request_state(struct wl_listener *listener, void *data)
@@ -66,6 +95,7 @@ static void output_destroy(struct wl_listener *listener, void *data)
 
 	wl_list_remove(&out->frame.link);
 	wl_list_remove(&out->request_state.link);
+	wl_list_remove(&out->present.link);
 	wl_list_remove(&out->destroy.link);
 	wl_list_remove(&out->link);
 	if (server->output == out)
@@ -103,6 +133,8 @@ static void new_output(struct wl_listener *listener, void *data)
 	wl_signal_add(&wlr_output->events.frame, &out->frame);
 	out->request_state.notify = output_request_state;
 	wl_signal_add(&wlr_output->events.request_state, &out->request_state);
+	out->present.notify = output_present;
+	wl_signal_add(&wlr_output->events.present, &out->present);
 	out->destroy.notify = output_destroy;
 	wl_signal_add(&wlr_output->events.destroy, &out->destroy);
 	wl_list_insert(server->outputs.prev, &out->link);

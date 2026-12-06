@@ -106,8 +106,12 @@ struct iol_output {
 	struct wlr_scene_output *scene_output;
 	struct wlr_box full;		/* layout coords, logical pixels */
 	struct wlr_box usable;		/* full minus layer-shell exclusive zones */
-	struct wl_listener frame, request_state, destroy;
+	struct wl_listener frame, request_state, destroy, present;
+	struct timespec commit_at;	/* for the commit-to-present time */
+	double present_ms_sum, present_ms_max;
+	uint32_t presents;
 	uint32_t frames;		/* for IOLITE_DEBUG_FPS */
+	double commit_ms_sum, commit_ms_max;
 	struct timespec fps_since;
 };
 
