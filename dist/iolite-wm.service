@@ -1,0 +1,31 @@
+# iolite-wm as the phone's session: user alarm, logind session on tty1
+# (libseat -> logind for DRM and input). Replaces the framebuffer status
+# screen while it runs.
+[Unit]
+Description=iolite compositor
+After=systemd-user-sessions.service getty@tty1.service iolite-screen.service
+Conflicts=getty@tty1.service iolite-screen.service
+
+[Service]
+Type=simple
+User=alarm
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+WorkingDirectory=~
+Environment=LANG=C.UTF-8
+Environment=IOLITE_DEBUG_FPS=1
+Environment=IOLITE_HOME_CMD=gtk4-widget-factory
+ExecStart=/usr/local/bin/iolite-wm -s foot
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target

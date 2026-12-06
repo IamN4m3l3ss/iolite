@@ -1,0 +1,39 @@
+project('iolite-wm', 'c',
+  version: '0.1.0',
+  license: 'MIT',
+  default_options: ['c_std=c11', 'warning_level=2', 'werror=false'])
+
+add_project_arguments(
+  '-DWLR_USE_UNSTABLE',
+  '-D_POSIX_C_SOURCE=200809L',
+  '-Wno-unused-parameter',
+  language: 'c')
+
+wlroots = dependency('wlroots-0.20')
+wayland_server = dependency('wayland-server')
+wayland_protos = dependency('wayland-protocols')
+xkbcommon = dependency('xkbcommon')
+
+scanner = find_program(dependency('wayland-scanner', native: true)
+  .get_variable('wayland_scanner'))
+wp_dir = wayland_protos.get_variable('pkgdatadir')
+
+protocols = [
+  wp_dir / 'stable/xdg-shell/xdg-shell.xml',
+  'protocol/wlr-layer-shell-unstable-v1.xml',
+]
+protocol_headers = []
+foreach xml : protocols
+  protocol_headers += custom_target(
+    xml.underscorify() + '_h',
+    input: xml,
+    output: '@BASENAME@-protocol.h',
+    command: [scanner, 'server-header', '@INPUT@', '@OUTPUT@'])
+endforeach
+
+executable('iolite-wm',
+  'src/main.c', 'src/output.c', 'src/view.c', 'src/layer.c',
+  'src/input.c', 'src/shell.c',
+  protocol_headers,
+  dependencies: [wlroots, wayland_server, xkbcommon],
+  install: true)

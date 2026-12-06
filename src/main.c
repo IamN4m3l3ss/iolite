@@ -1,0 +1,184 @@
+/*
+ * iolite-wm [-s CMD]... [-S SCALE] [-d]
+ *
+ *   -s CMD    run CMD (via sh -c) once the compositor is up; repeatable
+ *   -S SCALE  output scale (default 3, or IOLITE_SCALE); 2.5/3.5 work too
+ *   -d        debug logging
+ *
+ * Env: IOLITE_DEBUG_FPS=1 logs committed frames per second every 5 s.
+ */
+#include <getopt.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_data_device.h>
+#include <wlr/types/wlr_fractional_scale_v1.h>
+#include <wlr/types/wlr_presentation_time.h>
+#include <wlr/types/wlr_primary_selection_v1.h>
+#include <wlr/types/wlr_screencopy_v1.h>
+#include <wlr/types/wlr_single_pixel_buffer_v1.h>
+#include <wlr/types/wlr_subcompositor.h>
+#include <wlr/types/wlr_viewporter.h>
+#include <wlr/types/wlr_xdg_activation_v1.h>
+#include <wlr/types/wlr_xdg_output_v1.h>
+#include <wlr/util/log.h>
+#include "server.h"
+#include "shell.h"
+
+void spawn(const char *cmd)
+{
+	pid_t pid = fork();
+	if (pid == 0) {
+		/* double fork: the app is reparented to init, never a zombie here */
+		setsid();
+		if (fork() == 0) {
+			execl("/bin/sh", "/bin/sh", "-c", cmd, (char *)NULL);
+			_exit(127);
+		}
+		_exit(0);
+	}
+	if (pid > 0)
+		waitpid(pid, NULL, 0);
+	wlr_log(WLR_INFO, "spawned: %s", cmd);
+}
+
+/* An app asked to be brought forward (e.g. a link opened in it). */
+static void request_activate(struct wl_listener *listener, void *data)
+{
+	struct wlr_xdg_activation_v1_request_activate_event *ev = data;
+	struct wlr_xdg_toplevel *xdg = wlr_xdg_toplevel_try_from_wlr_surface(ev->surface);
+	if (!xdg || !xdg->base->data)
+		return;
+	struct iol_view *view = view_from_node(&((struct wlr_scene_tree *)xdg->base->data)->node);
+	if (view)
+		view_focus(view);
+}
+
+static int on_signal(int sig, void *data)
+{
+	struct iol_server *server = data;
+	wlr_log(WLR_INFO, "signal %d: exiting", sig);
+	wl_display_terminate(server->display);
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	struct iol_server server = {0};
+	char *cmds[16];
+	int ncmds = 0, c;
+	bool debug = false;
+
+	const char *env_scale = getenv("IOLITE_SCALE");
+	server.scale = env_scale ? strtof(env_scale, NULL) : 3.0f;
+	server.debug_fps = getenv("IOLITE_DEBUG_FPS") && atoi(getenv("IOLITE_DEBUG_FPS"));
+
+	while ((c = getopt(argc, argv, "s:S:dh")) != -1) {
+		switch (c) {
+		case 's':
+			if (ncmds < 16) cmds[ncmds++] = optarg;
+			break;
+		case 'S':
+			server.scale = strtof(optarg, NULL);
+			break;
+		case 'd':
+			debug = true;
+			break;
+		default:
+			fprintf(stderr, "usage: %s [-s CMD]... [-S SCALE] [-d]\n", argv[0]);
+			return c == 'h' ? 0 : 1;
+		}
+	}
+	if (server.scale < 1.0f || server.scale > 6.0f)
+		server.scale = 3.0f;
+	wlr_log_init(debug ? WLR_DEBUG : WLR_INFO, NULL);
+
+	server.display = wl_display_create();
+	struct wl_event_loop *loop = wl_display_get_event_loop(server.display);
+	server.backend = wlr_backend_autocreate(loop, &server.session);
+	if (!server.backend) {
+		wlr_log(WLR_ERROR, "no backend (seat/session problem?)");
+		return 1;
+	}
+	server.renderer = wlr_renderer_autocreate(server.backend);
+	if (!server.renderer) {
+		wlr_log(WLR_ERROR, "no renderer");
+		return 1;
+	}
+	wlr_renderer_init_wl_display(server.renderer, server.display);
+	server.allocator = wlr_allocator_autocreate(server.backend, server.renderer);
+	if (!server.allocator) {
+		wlr_log(WLR_ERROR, "no allocator");
+		return 1;
+	}
+
+	/* Basic plumbing every client expects. */
+	wlr_compositor_create(server.display, 6, server.renderer);
+	wlr_subcompositor_create(server.display);
+	wlr_data_device_manager_create(server.display);
+	wlr_primary_selection_v1_device_manager_create(server.display);
+	wlr_viewporter_create(server.display);
+	wlr_single_pixel_buffer_manager_v1_create(server.display);
+	wlr_fractional_scale_manager_v1_create(server.display, 1);
+	wlr_presentation_create(server.display, server.backend, 2);
+	wlr_screencopy_manager_v1_create(server.display);	/* screenshots (grim) */
+
+	/* Scene: one tree per stacking layer, see enum iol_layer. */
+	server.output_layout = wlr_output_layout_create(server.display);
+	wlr_xdg_output_manager_v1_create(server.display, server.output_layout);
+	server.scene = wlr_scene_create();
+	server.scene_layout = wlr_scene_attach_output_layout(server.scene, server.output_layout);
+	for (int i = 0; i < IOL_LAYER_COUNT; i++)
+		server.layers[i] = wlr_scene_tree_create(&server.scene->tree);
+
+	server.activation = wlr_xdg_activation_v1_create(server.display);
+	server.request_activate.notify = request_activate;
+	wl_signal_add(&server.activation->events.request_activate, &server.request_activate);
+
+	input_init(&server);
+	view_init(&server);
+	layer_init(&server);
+	shell_init(&server);
+	output_init(&server);
+
+	const char *socket = wl_display_add_socket_auto(server.display);
+	if (!socket) {
+		wlr_log(WLR_ERROR, "cannot create the wayland socket");
+		return 1;
+	}
+	if (!wlr_backend_start(server.backend)) {
+		wlr_log(WLR_ERROR, "cannot start the backend");
+		return 1;
+	}
+
+	setenv("WAYLAND_DISPLAY", socket, true);
+	setenv("XDG_SESSION_TYPE", "wayland", true);
+	setenv("XDG_CURRENT_DESKTOP", "iolite", true);
+	setenv("GDK_BACKEND", "wayland", false);
+	setenv("QT_QPA_PLATFORM", "wayland", false);
+	signal(SIGPIPE, SIG_IGN);
+	struct wl_event_source *sigterm = wl_event_loop_add_signal(loop, SIGTERM, on_signal, &server);
+	struct wl_event_source *sigint = wl_event_loop_add_signal(loop, SIGINT, on_signal, &server);
+
+	wlr_log(WLR_INFO, "iolite-wm on WAYLAND_DISPLAY=%s, scale %.2f", socket, server.scale);
+	for (int i = 0; i < ncmds; i++)
+		spawn(cmds[i]);
+
+	wl_display_run(server.display);
+
+	wl_event_source_remove(sigterm);
+	wl_event_source_remove(sigint);
+	wl_display_destroy_clients(server.display);
+	shell_destroy(&server);
+	wlr_scene_node_destroy(&server.scene->tree.node);
+	wlr_cursor_destroy(server.cursor);
+	wlr_allocator_destroy(server.allocator);
+	wlr_renderer_destroy(server.renderer);
+	wlr_backend_destroy(server.backend);
+	wl_display_destroy(server.display);
+	return 0;
+}
