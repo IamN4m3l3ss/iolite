@@ -1,7 +1,7 @@
 # iolite-wm
 
-The iolite compositor for the Galaxy Note10+ (d2s): wlroots 0.20, C, about
-1000 lines. Apps run full screen, one at a time; the shell (gestures, home,
+The iolite compositor for the Galaxy Note10+ (d2s): wlroots 0.20, C, about 1500 lines
+with comments. Apps run full screen, one at a time; the shell (gestures, home,
 switching, the look) lives in `src/shell.c`.
 
 ## Layout
