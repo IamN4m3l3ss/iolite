@@ -66,3 +66,16 @@ compositor will not need to change for that.
   today the bar tap toggles wvkbd, which types through `virtual-keyboard-v1`
 - screen off / brightness / idle (needs the display driver; the shell can fake "off" with a black rect)
 - rotation, xdg-decoration, XWayland, session lock
+
+## Where this is going (2026-12-07)
+
+This C compositor is the working stopgap. The plan is all-Rust: the compositor
+rewritten on Smithay (this one stays the boot default until the Rust one does
+everything it does), the shell and apps in Rust with a Qt/QML front end
+(e.g. cxx-qt; not GTK), our own blur shader in place of scenefx, our own
+on-screen keyboard in place of wvkbd, matugen colours from the wallpaper. The
+panel's top-right corner is physically damaged: keep UI out of it.
+
+State on the phone: iolite-wm is enabled at boot (iolite-screen is the
+fallback); Rust (`rust`, `clang`) is installed for native builds; gtk4 was
+removed with the demo apps. Panel screenshots: `bringup/scratch-2026-12-06/shots/grab.sh NAME`.
