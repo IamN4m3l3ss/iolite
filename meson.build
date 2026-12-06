@@ -10,10 +10,12 @@ add_project_arguments(
   language: 'c')
 
 wlroots = dependency('wlroots-0.20')
+scenefx = dependency('scenefx-0.5')
 wayland_server = dependency('wayland-server')
 wayland_client = dependency('wayland-client')
 wayland_protos = dependency('wayland-protocols')
 xkbcommon = dependency('xkbcommon')
+pixman = dependency('pixman-1')
 
 scanner = find_program(dependency('wayland-scanner', native: true)
   .get_variable('wayland_scanner'))
@@ -21,6 +23,7 @@ wp_dir = wayland_protos.get_variable('pkgdatadir')
 
 protocols = [
   wp_dir / 'stable/xdg-shell/xdg-shell.xml',
+  wp_dir / 'staging/ext-background-effect/ext-background-effect-v1.xml',
   'protocol/wlr-layer-shell-unstable-v1.xml',
 ]
 protocol_headers = []
@@ -31,12 +34,17 @@ foreach xml : protocols
     output: '@BASENAME@-protocol.h',
     command: [scanner, 'server-header', '@INPUT@', '@OUTPUT@'])
 endforeach
+# protocols wlroots does not implement need their interface code here
+protocol_headers += custom_target('ext_background_effect_c',
+  input: wp_dir / 'staging/ext-background-effect/ext-background-effect-v1.xml',
+  output: '@BASENAME@-protocol.c',
+  command: [scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
 
 executable('iolite-wm',
   'src/main.c', 'src/output.c', 'src/view.c', 'src/layer.c',
-  'src/input.c', 'src/shell.c',
+  'src/input.c', 'src/shell.c', 'src/effects.c',
   protocol_headers,
-  dependencies: [wlroots, wayland_server, xkbcommon],
+  dependencies: [wlroots, scenefx, pixman, wayland_server, xkbcommon],
   install: true)
 
 # iolite-home: home screen, app drawer, running apps (a layer-shell client)

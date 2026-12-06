@@ -21,7 +21,8 @@
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
-#include <wlr/types/wlr_scene.h>
+#include <scenefx/render/fx_renderer/fx_renderer.h>
+#include <scenefx/types/wlr_scene.h>	/* scenefx: wlr_scene plus blur, shadows, corners */
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/box.h>
@@ -163,6 +164,9 @@ void popup_create(struct iol_server *server, struct wlr_xdg_popup *xdg_popup,
 
 /* layer.c */
 void layer_init(struct iol_server *server);
+
+/* effects.c: ext-background-effect-v1 (blur behind client surfaces) */
+void effects_init(struct iol_server *server);
 void layers_arrange(struct iol_server *server);
 
 /* input.c */

@@ -110,7 +110,7 @@ int main(int argc, char **argv)
 		wlr_log(WLR_ERROR, "no backend (seat/session problem?)");
 		return 1;
 	}
-	server.renderer = wlr_renderer_autocreate(server.backend);
+	server.renderer = fx_renderer_create(server.backend);	/* GLES2 with effects */
 	if (!server.renderer) {
 		wlr_log(WLR_ERROR, "no renderer");
 		return 1;
@@ -148,6 +148,7 @@ int main(int argc, char **argv)
 	input_init(&server);
 	view_init(&server);
 	layer_init(&server);
+	effects_init(&server);
 	shell_init(&server);
 	output_init(&server);
 
@@ -180,6 +181,19 @@ int main(int argc, char **argv)
 	wl_event_source_remove(sigterm);
 	wl_event_source_remove(sigint);
 	wl_display_destroy_clients(server.display);
+	/* wlroots asserts that nothing listens to an object it destroys */
+	struct wl_listener *listeners[] = {
+		&server.new_output, &server.new_xdg_toplevel, &server.new_xdg_popup,
+		&server.new_layer_surface, &server.new_decoration, &server.new_virtual_keyboard,
+		&server.request_activate, &server.new_input, &server.request_set_selection,
+		&server.request_set_primary_selection, &server.touch_down, &server.touch_up,
+		&server.touch_motion, &server.touch_cancel, &server.touch_frame,
+		&server.cursor_motion, &server.cursor_motion_absolute, &server.cursor_button,
+		&server.cursor_axis, &server.cursor_frame,
+	};
+	for (size_t i = 0; i < sizeof(listeners) / sizeof(*listeners); i++)
+		if (listeners[i]->link.next)
+			wl_list_remove(&listeners[i]->link);
 	shell_destroy(&server);
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_cursor_destroy(server.cursor);

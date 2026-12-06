@@ -1,10 +1,14 @@
 # iolite-wm as the phone's session: user alarm, logind session on tty1
-# (libseat -> logind for DRM and input). Replaces the framebuffer status
-# screen while it runs.
+# (libseat -> logind for DRM and input). Started at boot; if it keeps
+# failing, the framebuffer status screen (iolite-screen) takes over so the
+# panel never stays black.
 [Unit]
 Description=iolite compositor
 After=systemd-user-sessions.service getty@tty1.service iolite-screen.service
 Conflicts=getty@tty1.service iolite-screen.service
+OnFailure=iolite-screen.service
+StartLimitIntervalSec=60
+StartLimitBurst=4
 
 [Service]
 Type=simple
@@ -28,6 +32,9 @@ EnvironmentFile=-/etc/iolite-wm.env
 ExecStart=/usr/local/bin/iolite-wm -s ${IOLITE_START}
 Restart=on-failure
 RestartSec=2
+# power-off: leave the same message on the panel as the status screen did
+ExecStopPost=+/bin/sh -c 'systemctl is-system-running | grep -q stopping && exec /usr/local/bin/iolite-status --label "SHUTTING DOWN" --color 8a909a || true'
+
 
 [Install]
 WantedBy=graphical.target
