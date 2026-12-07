@@ -130,12 +130,13 @@ int main(int argc, char **argv)
 	const char *env_scale = getenv("IOLITE_SCALE");
 	server.scale = env_scale ? strtof(env_scale, NULL) : 3.0f;
 	server.debug_fps = getenv("IOLITE_DEBUG_FPS") && atoi(getenv("IOLITE_DEBUG_FPS"));
-	/* d2s: the camera hole covers panel rows ~30..115 in the middle, and this
-	 * phone's panel is dead in the top-right corner down to ~240 (measured
-	 * 2026-12-07, docs/BRINGUP.md). Apps start below both; a status bar
-	 * (layer surface with an exclusive zone) may draw in the strip. */
+	/* d2s: the camera hole covers panel rows ~30..115 in the middle (measured
+	 * 2026-12-07, docs/BRINGUP.md). Apps start below it; the status bar
+	 * (layer surface with an exclusive zone) runs through the strip around
+	 * the hole. This phone's panel is also dead in the top-right corner down
+	 * to y ~240: our own apps keep that corner clear; 260 avoids it for all. */
 	const char *env_top = getenv("IOLITE_SAFE_TOP");
-	server.safe_top = env_top ? atoi(env_top) : 260;
+	server.safe_top = env_top ? atoi(env_top) : 130;
 	if (server.safe_top < 0) server.safe_top = 0;
 
 	while ((c = getopt(argc, argv, "s:S:dh")) != -1) {

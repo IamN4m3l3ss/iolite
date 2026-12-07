@@ -434,6 +434,12 @@ read off a photo of the panel:
 - Brightness 40/60/100 seen changing on the panel; `video` group may write
   /sys/class/backlight/panel/{brightness,bl_power} (udev 70-iolite-backlight.rules).
 
-iolite-wm keeps the top 260 panel px out of the apps' area (IOLITE_SAFE_TOP,
-0 disables): camera and damaged corner both end above it. A status bar
-(layer surface with an exclusive zone) draws in that strip.
+iolite-wm keeps the top 130 panel px out of the apps' area (IOLITE_SAFE_TOP,
+0 disables): the camera ends above it. The status bar runs through that strip
+around the hole (keep x ~640..800 empty). The dead corner reaches below it
+(x > ~1290, y < ~240): our own apps keep that corner clear; IOLITE_SAFE_TOP=260
+would keep every app out of it (tried first; the user chose 130).
+
+Safe display checked 2026-12-07: "Start iolite (safe display)" boots to the
+desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
+"display: safe display, staying on simpledrm").
