@@ -397,7 +397,21 @@ void SystemMonitor::sampleSensors()
             ok = okI && okV;
             uw = ua * uv / 1e6;
         }
-        b["power"] = ok ? uw / 1e6 : -1;      // W
+        b["power"] = ok ? uw / 1e6 : 0;       // W, negative while discharging
+        b["hasPower"] = ok;
+        const auto opt = [&](const char *key, const QString &file, double scale) {
+            bool have = false;
+            const double v = readNumber(ps + n + "/" + file, &have);
+            if (have)
+                b[key] = v * scale;
+        };
+        opt("voltage", "voltage_now", 1e-6);          // V
+        opt("current", "current_now", 1e-6);          // A
+        opt("temp", "temp", 0.1);                     // C
+        opt("cycles", "cycle_count", 1);
+        opt("full", "charge_full", 1e-3);             // mAh
+        opt("design", "charge_full_design", 1e-3);    // mAh
+        b["health"] = readLine(ps + n + "/health");
         m_batteries.append(b);
     }
 

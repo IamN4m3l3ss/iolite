@@ -7,6 +7,11 @@ import "Format.js" as F
 // in when their kernel drivers exist.
 Item {
     id: perf
+    readonly property var zoneNames: ({
+        "cpucl0-thermal": "Cortex-A55 cores", "cpucl1-thermal": "Cortex-A75 cores",
+        "cpucl2-thermal": "Mongoose M4 cores", "g3d-thermal": "GPU", "isp-thermal": "Camera ISP",
+    })
+    function zoneName(n) { return zoneNames[n] || n.replace(/-thermal$/, "") }
     property string detail: ""          // "" = the list, else cpu|gpu|memory|network|disk|temperature|battery
     readonly property var titles: ({
         cpu: "CPU", gpu: "GPU", memory: "Memory", network: "Network",
@@ -21,7 +26,7 @@ Item {
         case "network": return System.netInterface === "" ? "no interface" : System.netInterface
         case "disk": return "UFS · " + System.diskName
         case "temperature": return System.thermals.length + " sensors"
-        case "battery": return System.batteries.length ? System.batteries[0].name : "no battery driver"
+        case "battery": return System.batteries.length ? System.batteries[0].name : ""
         }
         return ""
     }
@@ -175,6 +180,7 @@ Item {
                     spacing: 6
                     Text {
                         text: modelData.name + " · " + F.percent(modelData.usage)
+                              + (modelData.cores[0].freq > 0 ? " · " + Math.round(modelData.cores[0].freq) + " MHz" : "")
                         color: Theme.m3onSurfaceVariant
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSmall
@@ -346,7 +352,7 @@ Item {
                         height: zone.height
                         Text {
                             id: zone
-                            text: modelData.name
+                            text: perf.zoneName(modelData.name)
                             color: Theme.m3onSurface
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontBody
@@ -380,9 +386,17 @@ Item {
             values: System.batteryHistory
             maxValue: 100
             accent: Theme.m3secondary
+            function num(v, digits, unit) { return v === undefined ? "–" : v.toFixed(digits) + unit }
             stats: known ? [
                 ["Status", perf.battery.status],
-                ["Power", perf.battery.power >= 0 ? perf.battery.power.toFixed(2) + " W" : "–"],
+                ["Power", perf.battery.hasPower ? perf.battery.power.toFixed(2) + " W" : "–"],
+                ["Voltage", num(perf.battery.voltage, 2, " V")],
+                ["Current", perf.battery.current === undefined ? "–" : Math.round(perf.battery.current * 1000) + " mA"],
+                ["Temperature", num(perf.battery.temp, 1, " °C")],
+                ["Health", perf.battery.health || "–"],
+                ["Capacity", perf.battery.full === undefined ? "–"
+                    : Math.round(perf.battery.full) + (perf.battery.design ? " / " + Math.round(perf.battery.design) : "") + " mAh"],
+                ["Cycles", perf.battery.cycles === undefined ? "–" : String(perf.battery.cycles)],
             ] : []
         }
     }

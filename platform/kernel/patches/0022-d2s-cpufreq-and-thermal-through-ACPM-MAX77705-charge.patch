@@ -1,0 +1,2071 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 19:45:32 +0100
+Subject: [PATCH 22/22] d2s: cpufreq and thermal through ACPM, MAX77705 charger
+ and fuel gauge
+
+- clk-acpm: register the Exynos9820 DVFS clocks (acpm match data names the
+  clock device), cache the last set rate (FREQ_GET is unsupported), fix the
+  domain names from 9 on (cp, g3d, ..., mfc).
+- DT: per-cluster OPP tables (9820 ECT levels, stock 9825 caps 1950/2400/
+  2080 MHz), cpu clocks, capacities, boot levels as assigned rates.
+- acpm-tmu thermal driver (from the Exynos 9820 mainline port, polling
+  over ACPM channel 9) and thermal zones for CL0-2, G3D, ISP.
+- MAX77705 PMIC, charger (with the 9820 port's AICL/OTG/WCIN fixes) and
+  fuel gauge on the i2c-gpio bus, simple-battery with the stock data.
+
+Sources: github.com/Redminote11tech/exynos9820-mainline-android @ 3327d05bfad7
+(acpm-tmu.c, max77705 charger/mfd), LineageOS exynos9820 downstream DT
+(exynos9825-r.dts cpufreq domains, battery_data_d2_common.dtsi).
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts |  49 ++
+ .../boot/dts/exynos/exynos9825-thermal.dtsi   | 152 ++++
+ arch/arm64/boot/dts/exynos/exynos9825.dtsi    | 363 +++++++++
+ drivers/clk/samsung/clk-acpm.c                |  38 +-
+ drivers/firmware/samsung/exynos-acpm.c        |   1 +
+ drivers/mfd/max77705.c                        |   2 +-
+ drivers/power/supply/max77705_charger.c       | 276 ++++++-
+ drivers/thermal/samsung/Kconfig               |  11 +
+ drivers/thermal/samsung/Makefile              |   2 +
+ drivers/thermal/samsung/acpm-tmu.c            | 701 ++++++++++++++++++
+ .../thermal/samsung,exynos9820-tmu-top.h      |  17 +
+ include/linux/mfd/max77705-private.h          |   2 +
+ include/linux/power/max77705_charger.h        |  14 +
+ 13 files changed, 1581 insertions(+), 47 deletions(-)
+ create mode 100644 arch/arm64/boot/dts/exynos/exynos9825-thermal.dtsi
+ create mode 100644 drivers/thermal/samsung/acpm-tmu.c
+ create mode 100644 include/dt-bindings/thermal/samsung,exynos9820-tmu-top.h
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index d3885f2e5..bfae0f475 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -222,6 +222,48 @@ max77705_muic: max77705@25 {
+ 			compatible = "maxim,max77705-muic";
+ 			reg = <0x25>;
+ 		};
++
++		/* MAX77705 PMIC core, charger and fuel gauge share the bus */
++		max77705: pmic@66 {
++			compatible = "maxim,max77705";
++			reg = <0x66>;
++			interrupts-extended = <&gpa1 6 IRQ_TYPE_LEVEL_LOW>;
++			interrupt-controller;
++			#interrupt-cells = <1>;
++			pinctrl-names = "default";
++			pinctrl-0 = <&pmic_int>;
++		};
++
++		max77705_charger: charger@69 {
++			compatible = "maxim,max77705-charger";
++			reg = <0x69>;
++			monitored-battery = <&battery>;
++			interrupt-parent = <&max77705>;
++			interrupts = <0>;
++		};
++
++		fuel-gauge@36 {
++			compatible = "maxim,max77705-battery";
++			reg = <0x36>;
++			power-supplies = <&max77705_charger>;
++			maxim,rsns-microohm = <5000>;	/* stock fuelgauge,fg_resistor 5 mOhm */
++			interrupt-parent = <&max77705>;
++			interrupts = <2>;
++		};
++	};
++
++	/*
++	 * Stock battery_data_d2_common: 4300 mAh, float 4.35 V, fast charge up
++	 * to 3150 mA (PD), 2100 mA default. Capped at the default until the
++	 * charger has run under mainline for a while.
++	 */
++	battery: battery {
++		compatible = "simple-battery";
++		charge-full-design-microamp-hours = <4300000>;
++		constant-charge-current-max-microamp = <2100000>;
++		voltage-max-design-microvolt = <4350000>;
++		voltage-min-design-microvolt = <3400000>;
++		over-voltage-threshold-microvolt = <4500000>;
+ 	};
+ };
+ 
+@@ -251,6 +293,13 @@ &usbdrd {
+ };
+ 
+ &pinctrl_alive {
++	pmic_int: pmic-int-pins {
++		samsung,pins = "gpa1-6";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++		samsung,pin-drv = <EXYNOS5420_PIN_DRV_LV1>;
++	};
++
+ 	key_power: key-power-pins {
+ 		samsung,pins = "gpa2-4";
+ 		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-thermal.dtsi b/arch/arm64/boot/dts/exynos/exynos9825-thermal.dtsi
+new file mode 100644
+index 000000000..23c588276
+--- /dev/null
++++ b/arch/arm64/boot/dts/exynos/exynos9825-thermal.dtsi
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Exynos 9825 thermal zones: TMU_TOP sensors read through ACPM (acpm-tmu).
++ * Trips as the Exynos 9820 mainline port (chiffathefox / Redminote11tech
++ * exynos9820-tmu.dtsi, GPL-2.0) and stock: throttle the cluster from
++ * 80-83 C, the M4 pair down to its lowest levels at 96 C, power off at 110 C.
++ * cpufreq registers one cooling device per cluster, on its first CPU.
++ */
++
++/ {
++	thermal-zones {
++		cpucl0-thermal {
++			polling-delay-passive = <50>;
++			polling-delay = <1000>;
++			thermal-sensors = <&tmu_top EXYNOS9820_TMU_TOP_CPUCL0>;
++
++			trips {
++				little_mitigate: little-mitigate {
++					temperature = <80000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				little_hot: little-hot {
++					temperature = <105000>;
++					hysteresis = <5000>;
++					type = "hot";
++				};
++				little_critical: little-critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&little_mitigate>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		cpucl1-thermal {
++			polling-delay-passive = <50>;
++			polling-delay = <1000>;
++			thermal-sensors = <&tmu_top EXYNOS9820_TMU_TOP_CPUCL1>;
++
++			trips {
++				mid_mitigate: mid-mitigate {
++					temperature = <83000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				mid_hot: mid-hot {
++					temperature = <105000>;
++					hysteresis = <5000>;
++					type = "hot";
++				};
++				mid_critical: mid-critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&mid_mitigate>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		cpucl2-thermal {
++			polling-delay-passive = <25>;
++			polling-delay = <1000>;
++			thermal-sensors = <&tmu_top EXYNOS9820_TMU_TOP_CPUCL2>;
++
++			trips {
++				big_mitigate: big-mitigate {
++					temperature = <83000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				big_hotplug: big-hotplug {
++					temperature = <96000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++				big_hot: big-hot {
++					temperature = <105000>;
++					hysteresis = <5000>;
++					type = "hot";
++				};
++				big_critical: big-critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big_mitigate>;
++					cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++				map1 {
++					trip = <&big_hotplug>;
++					cooling-device = <&cpu6 12 THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		g3d-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <2000>;
++			thermal-sensors = <&tmu_top EXYNOS9820_TMU_TOP_G3D>;
++
++			trips {
++				g3d_hot: g3d-hot {
++					temperature = <100000>;
++					hysteresis = <5000>;
++					type = "hot";
++				};
++				g3d_critical: g3d-critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		isp-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <5000>;
++			thermal-sensors = <&tmu_top EXYNOS9820_TMU_TOP_ISP>;
++
++			trips {
++				isp_hot: isp-hot {
++					temperature = <100000>;
++					hysteresis = <5000>;
++					type = "hot";
++				};
++				isp_critical: isp-critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825.dtsi b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+index d011d6332..75a7e3d13 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+@@ -8,6 +8,9 @@
+  * compatible strings.
+  */
+ 
++#include <dt-bindings/clock/samsung,exynos9820-acpm.h>
++#include <dt-bindings/thermal/samsung,exynos9820-tmu-top.h>
++#include <dt-bindings/thermal/thermal.h>
+ #include <dt-bindings/clock/exynos9820.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/soc/samsung,exynos-usi.h>
+@@ -59,6 +62,11 @@ cpu0: cpu@0 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0 0x0>;
+ 			enable-method = "psci";
++			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
++			operating-points-v2 = <&cpucl0_opp_table>;
++			#cooling-cells = <2>;
++			capacity-dmips-mhz = <272>;
++			dynamic-power-coefficient = <160>;
+ 		};
+ 
+ 		cpu1: cpu@1 {
+@@ -66,6 +74,11 @@ cpu1: cpu@1 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0 0x1>;
+ 			enable-method = "psci";
++			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
++			operating-points-v2 = <&cpucl0_opp_table>;
++			#cooling-cells = <2>;
++			capacity-dmips-mhz = <272>;
++			dynamic-power-coefficient = <160>;
+ 		};
+ 
+ 		cpu2: cpu@2 {
+@@ -73,6 +86,11 @@ cpu2: cpu@2 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0 0x2>;
+ 			enable-method = "psci";
++			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
++			operating-points-v2 = <&cpucl0_opp_table>;
++			#cooling-cells = <2>;
++			capacity-dmips-mhz = <272>;
++			dynamic-power-coefficient = <160>;
+ 		};
+ 
+ 		cpu3: cpu@3 {
+@@ -80,6 +98,11 @@ cpu3: cpu@3 {
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0 0x3>;
+ 			enable-method = "psci";
++			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>;
++			operating-points-v2 = <&cpucl0_opp_table>;
++			#cooling-cells = <2>;
++			capacity-dmips-mhz = <272>;
++			dynamic-power-coefficient = <160>;
+ 		};
+ 
+ 		cpu4: cpu@4 {
+@@ -87,6 +110,11 @@ cpu4: cpu@4 {
+ 			compatible = "arm,cortex-a75";
+ 			reg = <0x0 0x4>;
+ 			enable-method = "psci";
++			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL1>;
++			operating-points-v2 = <&cpucl1_opp_table>;
++			#cooling-cells = <2>;
++			capacity-dmips-mhz = <531>;
++			dynamic-power-coefficient = <320>;
+ 		};
+ 
+ 		cpu5: cpu@5 {
+@@ -94,6 +122,11 @@ cpu5: cpu@5 {
+ 			compatible = "arm,cortex-a75";
+ 			reg = <0x0 0x5>;
+ 			enable-method = "psci";
++			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL1>;
++			operating-points-v2 = <&cpucl1_opp_table>;
++			#cooling-cells = <2>;
++			capacity-dmips-mhz = <531>;
++			dynamic-power-coefficient = <320>;
+ 		};
+ 
+ 		cpu6: cpu@100 {
+@@ -101,6 +134,11 @@ cpu6: cpu@100 {
+ 			compatible = "arm,armv8";
+ 			reg = <0x0 0x100>;
+ 			enable-method = "psci";
++			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL2>;
++			operating-points-v2 = <&cpucl2_opp_table>;
++			#cooling-cells = <2>;
++			capacity-dmips-mhz = <785>;
++			dynamic-power-coefficient = <760>;
+ 		};
+ 
+ 		cpu7: cpu@101 {
+@@ -108,6 +146,309 @@ cpu7: cpu@101 {
+ 			compatible = "arm,armv8";
+ 			reg = <0x0 0x101>;
+ 			enable-method = "psci";
++			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL2>;
++			operating-points-v2 = <&cpucl2_opp_table>;
++			#cooling-cells = <2>;
++			capacity-dmips-mhz = <785>;
++			dynamic-power-coefficient = <760>;
++		};
++	};
++
++	/*
++	 * CPU DVFS through ACPM (it sets voltage and frequency together; the
++	 * microvolts are the Exynos 9820 ECT values, used by the energy model
++	 * only). Levels: Exynos 9820 ECT; caps from the stock 9825 cpufreq
++	 * domains (CL0 1950, CL1 2400, CL2 2080 MHz; CL2 boost levels up to
++	 * 2912 left out). CL1 2400 is 9825-only: voltage extrapolated.
++	 */
++	cpucl0_opp_table: opp-table-0 {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-442000000 {
++			opp-hz = /bits/ 64 <442000000>;
++			opp-microvolt = <581250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-546000000 {
++			opp-hz = /bits/ 64 <546000000>;
++			opp-microvolt = <612500>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-650000000 {
++			opp-hz = /bits/ 64 <650000000>;
++			opp-microvolt = <631250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-806000000 {
++			opp-hz = /bits/ 64 <806000000>;
++			opp-microvolt = <675000>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-949000000 {
++			opp-hz = /bits/ 64 <949000000>;
++			opp-microvolt = <712500>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1053000000 {
++			opp-hz = /bits/ 64 <1053000000>;
++			opp-microvolt = <743750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1157000000 {
++			opp-hz = /bits/ 64 <1157000000>;
++			opp-microvolt = <775000>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1300000000 {
++			opp-hz = /bits/ 64 <1300000000>;
++			opp-microvolt = <818750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1456000000 {
++			opp-hz = /bits/ 64 <1456000000>;
++			opp-microvolt = <868750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1586000000 {
++			opp-hz = /bits/ 64 <1586000000>;
++			opp-microvolt = <918750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1742000000 {
++			opp-hz = /bits/ 64 <1742000000>;
++			opp-microvolt = <1000000>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1846000000 {
++			opp-hz = /bits/ 64 <1846000000>;
++			opp-microvolt = <1050000>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1950000000 {
++			opp-hz = /bits/ 64 <1950000000>;
++			opp-microvolt = <1093750>;
++			clock-latency-ns = <500000>;
++		};
++	};
++
++	cpucl1_opp_table: opp-table-1 {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-507000000 {
++			opp-hz = /bits/ 64 <507000000>;
++			opp-microvolt = <587500>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-650000000 {
++			opp-hz = /bits/ 64 <650000000>;
++			opp-microvolt = <606250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-754000000 {
++			opp-hz = /bits/ 64 <754000000>;
++			opp-microvolt = <631250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-845000000 {
++			opp-hz = /bits/ 64 <845000000>;
++			opp-microvolt = <650000>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-962000000 {
++			opp-hz = /bits/ 64 <962000000>;
++			opp-microvolt = <662500>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1066000000 {
++			opp-hz = /bits/ 64 <1066000000>;
++			opp-microvolt = <681250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1222000000 {
++			opp-hz = /bits/ 64 <1222000000>;
++			opp-microvolt = <725000>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1404000000 {
++			opp-hz = /bits/ 64 <1404000000>;
++			opp-microvolt = <756250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1508000000 {
++			opp-hz = /bits/ 64 <1508000000>;
++			opp-microvolt = <781250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1586000000 {
++			opp-hz = /bits/ 64 <1586000000>;
++			opp-microvolt = <793750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1690000000 {
++			opp-hz = /bits/ 64 <1690000000>;
++			opp-microvolt = <818750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1794000000 {
++			opp-hz = /bits/ 64 <1794000000>;
++			opp-microvolt = <850000>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1898000000 {
++			opp-hz = /bits/ 64 <1898000000>;
++			opp-microvolt = <893750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-2002000000 {
++			opp-hz = /bits/ 64 <2002000000>;
++			opp-microvolt = <918750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-2106000000 {
++			opp-hz = /bits/ 64 <2106000000>;
++			opp-microvolt = <956250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-2210000000 {
++			opp-hz = /bits/ 64 <2210000000>;
++			opp-microvolt = <1006250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-2314000000 {
++			opp-hz = /bits/ 64 <2314000000>;
++			opp-microvolt = <1056250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-2400000000 {
++			opp-hz = /bits/ 64 <2400000000>;
++			opp-microvolt = <1100000>;
++			clock-latency-ns = <500000>;
++		};
++	};
++
++	cpucl2_opp_table: opp-table-2 {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-520000000 {
++			opp-hz = /bits/ 64 <520000000>;
++			opp-microvolt = <587500>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-624000000 {
++			opp-hz = /bits/ 64 <624000000>;
++			opp-microvolt = <600000>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-728000000 {
++			opp-hz = /bits/ 64 <728000000>;
++			opp-microvolt = <606250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-819000000 {
++			opp-hz = /bits/ 64 <819000000>;
++			opp-microvolt = <618750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-936000000 {
++			opp-hz = /bits/ 64 <936000000>;
++			opp-microvolt = <637500>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1040000000 {
++			opp-hz = /bits/ 64 <1040000000>;
++			opp-microvolt = <643750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1144000000 {
++			opp-hz = /bits/ 64 <1144000000>;
++			opp-microvolt = <675000>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1248000000 {
++			opp-hz = /bits/ 64 <1248000000>;
++			opp-microvolt = <687500>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1378000000 {
++			opp-hz = /bits/ 64 <1378000000>;
++			opp-microvolt = <706250>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1456000000 {
++			opp-hz = /bits/ 64 <1456000000>;
++			opp-microvolt = <718750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1560000000 {
++			opp-hz = /bits/ 64 <1560000000>;
++			opp-microvolt = <743750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1664000000 {
++			opp-hz = /bits/ 64 <1664000000>;
++			opp-microvolt = <768750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1820000000 {
++			opp-hz = /bits/ 64 <1820000000>;
++			opp-microvolt = <793750>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-1976000000 {
++			opp-hz = /bits/ 64 <1976000000>;
++			opp-microvolt = <837500>;
++			clock-latency-ns = <500000>;
++		};
++
++		opp-2080000000 {
++			opp-hz = /bits/ 64 <2080000000>;
++			opp-microvolt = <868750>;
++			clock-latency-ns = <500000>;
+ 		};
+ 	};
+ 
+@@ -158,6 +499,17 @@ acpm_ipc: power-management {
+ 			compatible = "samsung,exynos9820-acpm-ipc";
+ 			mboxes = <&ap2apm_mailbox>;
+ 			shmem = <&apm_sram>;
++			#clock-cells = <1>;
++
++			/*
++			 * The firmware can't report rates: start the CPU domains
++			 * at the levels S-Boot leaves (measured), so the cached
++			 * rates are true. MIF and the rest are left alone.
++			 */
++			assigned-clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL0>,
++					  <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL1>,
++					  <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_CPUCL2>;
++			assigned-clock-rates = <1053000000>, <1222000000>, <1378000000>;
+ 		};
+ 	};
+ 
+@@ -227,6 +579,16 @@ watchdog_cl2: watchdog@10060000 {
+ 			status = "disabled";
+ 		};
+ 
++		tmu_top: thermal-sensor@10090000 {
++			compatible = "samsung,exynos9820-tmu-top";
++			reg = <0x10090000 0x800>;
++			clocks = <&cmu_peris CLK_GOUT_PERIS_TMU_TOP_PCLK>,
++				 <&cmu_peris CLK_GOUT_PERIS_TMU_SUB_PCLK>;
++			interrupts = <GIC_SPI 478 IRQ_TYPE_LEVEL_HIGH>;
++			samsung,acpm-ipc = <&acpm_ipc>;
++			#thermal-sensor-cells = <1>;
++		};
++
+ 		gic: interrupt-controller@10101000 {
+ 			compatible = "arm,gic-400";
+ 			reg = <0x10101000 0x1000>,
+@@ -595,3 +957,4 @@ timer {
+ };
+ 
+ #include "exynos9825-pinctrl.dtsi"
++#include "exynos9825-thermal.dtsi"
+diff --git a/drivers/clk/samsung/clk-acpm.c b/drivers/clk/samsung/clk-acpm.c
+index 5e0cbaefa..4e83ee4c3 100644
+--- a/drivers/clk/samsung/clk-acpm.c
++++ b/drivers/clk/samsung/clk-acpm.c
+@@ -18,6 +18,7 @@
+ 
+ struct acpm_clk {
+ 	u32 id;
++	unsigned long rate;		/* last rate set (no_get_rate) */
+ 	struct clk_hw hw;
+ 	unsigned int mbox_chan_id;
+ 	struct acpm_handle *handle;
+@@ -31,6 +32,11 @@ struct acpm_clk_driver_data {
+ 	const struct acpm_clk_variant *clks;
+ 	unsigned int nr_clks;
+ 	unsigned int mbox_chan_id;
++	/*
++	 * Exynos9820 ACPM answers FREQ_GET with 0xffff: remember the last rate
++	 * that was set instead (0 until the first set, e.g. assigned-clock-rates).
++	 */
++	bool no_get_rate;
+ };
+ 
+ #define to_acpm_clk(clk) container_of(clk, struct acpm_clk, hw)
+@@ -73,7 +79,8 @@ static const struct acpm_clk_variant exynos9820_acpm_clks[] = {
+ 	ACPM_CLK("disp"),
+ 	ACPM_CLK("score"),
+ 	ACPM_CLK("aud"),
+-	ACPM_CLK("gpu"),
++	ACPM_CLK("cp"),
++	ACPM_CLK("g3d"),
+ 	ACPM_CLK("intcam"),
+ 	ACPM_CLK("cam"),
+ 	ACPM_CLK("iva"),
+@@ -84,6 +91,7 @@ static const struct acpm_clk_driver_data acpm_clk_exynos9820 = {
+ 	.clks = exynos9820_acpm_clks,
+ 	.nr_clks = ARRAY_SIZE(exynos9820_acpm_clks),
+ 	.mbox_chan_id = 5,
++	.no_get_rate = true,
+ };
+ 
+ static unsigned long acpm_clk_recalc_rate(struct clk_hw *hw,
+@@ -95,6 +103,12 @@ static unsigned long acpm_clk_recalc_rate(struct clk_hw *hw,
+ 					       clk->id);
+ }
+ 
++static unsigned long acpm_clk_cached_rate(struct clk_hw *hw,
++					  unsigned long parent_rate)
++{
++	return to_acpm_clk(hw)->rate;
++}
++
+ static int acpm_clk_determine_rate(struct clk_hw *hw,
+ 				   struct clk_rate_request *req)
+ {
+@@ -111,9 +125,13 @@ static int acpm_clk_set_rate(struct clk_hw *hw, unsigned long rate,
+ 			     unsigned long parent_rate)
+ {
+ 	struct acpm_clk *clk = to_acpm_clk(hw);
++	int ret;
+ 
+-	return clk->handle->ops->dvfs.set_rate(clk->handle, clk->mbox_chan_id,
+-					       clk->id, rate);
++	ret = clk->handle->ops->dvfs.set_rate(clk->handle, clk->mbox_chan_id,
++					      clk->id, rate);
++	if (!ret)
++		clk->rate = rate;
++	return ret;
+ }
+ 
+ static const struct clk_ops acpm_clk_ops = {
+@@ -122,13 +140,19 @@ static const struct clk_ops acpm_clk_ops = {
+ 	.set_rate = acpm_clk_set_rate,
+ };
+ 
++static const struct clk_ops acpm_clk_cached_ops = {
++	.recalc_rate = acpm_clk_cached_rate,
++	.determine_rate = acpm_clk_determine_rate,
++	.set_rate = acpm_clk_set_rate,
++};
++
+ static int acpm_clk_register(struct device *dev, struct acpm_clk *aclk,
+-			     const char *name)
++			     const char *name, const struct clk_ops *ops)
+ {
+ 	struct clk_init_data init = {};
+ 
+ 	init.name = name;
+-	init.ops = &acpm_clk_ops;
++	init.ops = ops;
+ 	aclk->hw.init = &init;
+ 
+ 	return devm_clk_hw_register(dev, &aclk->hw);
+@@ -185,7 +209,9 @@ static int acpm_clk_probe(struct platform_device *pdev)
+ 
+ 		hws[i] = &aclk->hw;
+ 
+-		err = acpm_clk_register(dev, aclk, drv_data->clks[i].name);
++		err = acpm_clk_register(dev, aclk, drv_data->clks[i].name,
++					drv_data->no_get_rate ? &acpm_clk_cached_ops
++							      : &acpm_clk_ops);
+ 		if (err)
+ 			return dev_err_probe(dev, err,
+ 					     "Failed to register clock\n");
+diff --git a/drivers/firmware/samsung/exynos-acpm.c b/drivers/firmware/samsung/exynos-acpm.c
+index 01eba8d95..980a9aa0d 100644
+--- a/drivers/firmware/samsung/exynos-acpm.c
++++ b/drivers/firmware/samsung/exynos-acpm.c
+@@ -1034,6 +1034,7 @@ static const struct acpm_match_data acpm_gs101 = {
+ static const struct acpm_match_data acpm_exynos9820 = {
+ 	.initdata_base = ACPM_EXYNOS9820_INITDATA_BASE,
+ 	.force_poll = true,
++	.acpm_clk_dev_name = "exynos9820-acpm-clk",
+ };
+ 
+ static const struct of_device_id acpm_match[] = {
+diff --git a/drivers/mfd/max77705.c b/drivers/mfd/max77705.c
+index e98c76d6b..6cc65ca53 100644
+--- a/drivers/mfd/max77705.c
++++ b/drivers/mfd/max77705.c
+@@ -105,7 +105,7 @@ static int max77705_i2c_probe(struct i2c_client *i2c)
+ 		return -ENODEV;
+ 
+ 	pmic_rev = pmic_rev_value & MAX77705_REVISION_MASK;
+-	if (pmic_rev != MAX77705_PASS3)
++	if (!(BIT(pmic_rev) & MAX77705_SUPPORTED_REVISIONS))
+ 		return dev_err_probe(dev, -ENODEV, "Rev.0x%x is not tested\n", pmic_rev);
+ 
+ 	/* Active Discharge Enable */
+diff --git a/drivers/power/supply/max77705_charger.c b/drivers/power/supply/max77705_charger.c
+index 63b0b4f0c..860e5cb16 100644
+--- a/drivers/power/supply/max77705_charger.c
++++ b/drivers/power/supply/max77705_charger.c
+@@ -17,6 +17,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/power_supply.h>
+ #include <linux/regmap.h>
++#include <linux/regulator/driver.h>
+ 
+ static const char *max77705_charger_model		= "max77705";
+ static const char *max77705_charger_manufacturer	= "Maxim Integrated";
+@@ -40,44 +41,37 @@ static enum power_supply_property max77705_charger_props[] = {
+ 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+ };
+ 
++/*
++ * The charger regulates its input voltage in hardware (VCHGIN_REG); this
++ * only reports it. Stepping CHGIN_LIM down from here fights the CCIC,
++ * which sets the input current itself under a PD contract (AUTOIBUS):
++ * AICL_OK then stays clear and the limit was walked to its floor while
++ * the input current was unchanged. With the OTG boost running, AICL is
++ * the boost's own VBUS on CHGIN and never settles at all.
++ */
+ static irqreturn_t max77705_aicl_irq(int irq, void *irq_drv_data)
+ {
+ 	struct max77705_charger_data *chg = irq_drv_data;
+-	unsigned int regval, irq_status;
+-	int err;
+-
+-	err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_OK, &irq_status);
+-	if (err < 0)
+-		return IRQ_HANDLED;
+ 
+-	// irq is fiered at the end of current decrease sequence too
+-	// early check AICL_I bit to guard against that excess irq call
+-	while (!(irq_status & BIT(MAX77705_AICL_I))) {
+-		err = regmap_field_read(chg->rfield[MAX77705_CHG_CHGIN_LIM], &regval);
+-		if (err < 0)
+-			return IRQ_HANDLED;
+-
+-		regval--;
++	power_supply_changed(chg->psy_chg);
+ 
+-		err = regmap_field_write(chg->rfield[MAX77705_CHG_CHGIN_LIM], regval);
+-		if (err < 0)
+-			return IRQ_HANDLED;
++	return IRQ_HANDLED;
++}
+ 
+-		msleep(AICL_WORK_DELAY_MS);
++static irqreturn_t max77705_chgin_irq(int irq, void *irq_drv_data)
++{
++	struct max77705_charger_data *chg = irq_drv_data;
+ 
+-		err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_OK, &irq_status);
+-		if (err < 0)
+-			return IRQ_HANDLED;
+-	}
++	queue_work(chg->wqueue, &chg->chgin_work);
+ 
+ 	return IRQ_HANDLED;
+ }
+ 
+-static irqreturn_t max77705_chgin_irq(int irq, void *irq_drv_data)
++static irqreturn_t max77705_wcin_irq(int irq, void *irq_drv_data)
+ {
+ 	struct max77705_charger_data *chg = irq_drv_data;
+ 
+-	queue_work(chg->wqueue, &chg->chgin_work);
++	mod_delayed_work(chg->wqueue, &chg->wcin_work, 0);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -102,6 +96,66 @@ static const struct regmap_irq_chip max77705_charger_irq_chip = {
+ 	.num_irqs		= ARRAY_SIZE(max77705_charger_irqs),
+ };
+ 
++/*
++ * OTG VBUS: the boost and OTG bits are added to the current mode nibble
++ * (buck + charge 0x5 -> 0xf, buck 0x4 -> 0xe) and removed again, so the
++ * system buck and charging state are kept. The boost drives the pins
++ * CHGIN is fed from; it is refused while a charger input is present.
++ */
++static int max77705_otg_enable(struct regulator_dev *rdev)
++{
++	struct max77705_charger_data *chg = rdev_get_drvdata(rdev);
++	unsigned int val;
++	int err;
++
++	err = regmap_read(chg->regmap, MAX77705_CHG_REG_INT_OK, &val);
++	if (err)
++		return err;
++
++	if (val & MAX77705_CHGIN_OK)
++		return -EBUSY;
++
++	return regmap_field_update_bits(chg->rfield[MAX77705_MODE],
++					MAX77705_OTG_CTRL, MAX77705_OTG_CTRL);
++}
++
++static int max77705_otg_disable(struct regulator_dev *rdev)
++{
++	struct max77705_charger_data *chg = rdev_get_drvdata(rdev);
++
++	return regmap_field_update_bits(chg->rfield[MAX77705_MODE],
++					MAX77705_OTG_CTRL, 0);
++}
++
++static int max77705_otg_is_enabled(struct regulator_dev *rdev)
++{
++	struct max77705_charger_data *chg = rdev_get_drvdata(rdev);
++	unsigned int mode;
++	int err;
++
++	err = regmap_field_read(chg->rfield[MAX77705_MODE], &mode);
++	if (err)
++		return err;
++
++	return (mode & MAX77705_OTG_CTRL) == MAX77705_OTG_CTRL;
++}
++
++static const struct regulator_ops max77705_otg_ops = {
++	.enable		= max77705_otg_enable,
++	.disable	= max77705_otg_disable,
++	.is_enabled	= max77705_otg_is_enabled,
++};
++
++static const struct regulator_desc max77705_otg_desc = {
++	.name		= "usb-otg-vbus",
++	.of_match	= "usb-otg-vbus",
++	.type		= REGULATOR_VOLTAGE,
++	.owner		= THIS_MODULE,
++	.ops		= &max77705_otg_ops,
++	.fixed_uV	= 5000000,
++	.n_voltages	= 1,
++};
++
+ static int max77705_charger_enable(struct max77705_charger_data *chg)
+ {
+ 	int rv;
+@@ -118,6 +172,9 @@ static void max77705_charger_disable(void *data)
+ 	struct max77705_charger_data *chg = data;
+ 	int rv;
+ 
++	/* no boost without an owner once the regulator is gone */
++	regmap_field_update_bits(chg->rfield[MAX77705_MODE], MAX77705_OTG_CTRL, 0);
++
+ 	rv = regmap_field_write(chg->rfield[MAX77705_CHG_EN], MAX77705_CHG_DISABLE);
+ 	if (rv)
+ 		dev_err(chg->dev, "unable to disable the charger: %d\n", rv);
+@@ -132,7 +189,7 @@ static int max77705_get_online(struct regmap *regmap, int *val)
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	*val = !!(data & MAX77705_CHGIN_OK);
++	*val = !!(data & (MAX77705_CHGIN_OK | MAX77705_WCIN_OK));
+ 
+ 	return 0;
+ }
+@@ -316,12 +373,14 @@ static int max77705_get_battery_health(struct max77705_charger_data *chg,
+ static int max77705_get_health(struct max77705_charger_data *chg, int *val)
+ {
+ 	struct regmap *regmap = chg->regmap;
+-	int ret, is_online = 0;
++	unsigned int ok;
++	int ret;
+ 
+-	ret = max77705_get_online(regmap, &is_online);
++	/* the DETAILS_00 input state is CHGIN's; a wireless input has none */
++	ret = regmap_read(regmap, MAX77705_CHG_REG_INT_OK, &ok);
+ 	if (ret)
+ 		return ret;
+-	if (is_online) {
++	if (ok & MAX77705_CHGIN_OK) {
+ 		ret = max77705_get_vbus_state(regmap, val);
+ 		if (ret || (*val != POWER_SUPPLY_HEALTH_GOOD))
+ 			return ret;
+@@ -347,6 +406,31 @@ static int max77705_get_input_current(struct max77705_charger_data *chg,
+ 	return 0;
+ }
+ 
++/*
++ * The fast-charge ceiling: the battery's constant-charge-current-max when
++ * it gives one, and never past the 6-bit CHG_CC field (63 x 50 mA).
++ */
++static int max77705_charge_current_max(struct max77705_charger_data *chg)
++{
++	int max = 63 * MAX77705_CURRENT_CHG_STEP;
++
++	if (chg->bat_info && chg->bat_info->constant_charge_current_max_ua > 0)
++		max = min(max, chg->bat_info->constant_charge_current_max_ua);
++
++	return max;
++}
++
++static int max77705_set_input_current(struct max77705_charger_data *chg, int val)
++{
++	unsigned int regval;
++
++	/* CHGIN_LIM code n limits the input to (n + 1) x 25 mA */
++	regval = clamp_val(val, MAX77705_CURRENT_CHGIN_MIN, MAX77705_CURRENT_CHGIN_MAX) /
++		 MAX77705_CURRENT_CHGIN_STEP - 1;
++
++	return regmap_field_write(chg->rfield[MAX77705_CHG_CHGIN_LIM], regval);
++}
++
+ static int max77705_get_charge_current(struct max77705_charger_data *chg,
+ 					int *val)
+ {
+@@ -438,16 +522,12 @@ static int max77705_set_property(struct power_supply *psy,
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+ 		err = max77705_set_integer(chg, MAX77705_CHG_CC_LIM,
+ 					   MAX77705_CURRENT_CHGIN_MIN,
+-					   MAX77705_CURRENT_CHGIN_MAX,
++					   max77705_charge_current_max(chg),
+ 					   MAX77705_CURRENT_CHG_STEP,
+ 					   val->intval);
+ 		break;
+ 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+-		err = max77705_set_integer(chg, MAX77705_CHG_CHGIN_LIM,
+-					   MAX77705_CURRENT_CHGIN_MIN,
+-					   MAX77705_CURRENT_CHGIN_MAX,
+-					   MAX77705_CURRENT_CHGIN_STEP,
+-					   val->intval);
++		err = max77705_set_input_current(chg, val->intval);
+ 		break;
+ 	default:
+ 		err = -EINVAL;
+@@ -486,6 +566,48 @@ static void max77705_chgin_isr_work(struct work_struct *work)
+ 	power_supply_changed(chg->psy_chg);
+ }
+ 
++/*
++ * Wireless (WCIN, fed by the IDT receiver): the receiver's own firmware runs
++ * the Qi link at 5 V, the charger only limits what it takes. Stock starts at
++ * 480 mA and steps up, so a weak pad is not overloaded the moment it starts.
++ */
++static void max77705_wcin_work(struct work_struct *work)
++{
++	struct max77705_charger_data *chg =
++		container_of(to_delayed_work(work), struct max77705_charger_data, wcin_work);
++	unsigned int ok;
++	int ma;
++
++	if (regmap_read(chg->regmap, MAX77705_CHG_REG_INT_OK, &ok))
++		return;
++
++	if (!(ok & MAX77705_WCIN_OK))
++		ma = MAX77705_WCIN_START_MA;
++	else if (!chg->wcin_ma)
++		ma = MAX77705_WCIN_START_MA;
++	else
++		ma = min(chg->wcin_ma + MAX77705_WCIN_STEP_MA, MAX77705_WCIN_MAX_MA);
++
++	if (ma != chg->wcin_ma || !(ok & MAX77705_WCIN_OK))
++		regmap_update_bits(chg->regmap, MAX77705_CHG_REG_CNFG_10,
++				   MAX77705_WCIN_LIM_MASK, MAX77705_WCIN_LIM(ma));
++
++	if (!(ok & MAX77705_WCIN_OK)) {
++		if (chg->wcin_ma)
++			dev_info(chg->dev, "wireless input gone\n");
++		chg->wcin_ma = 0;
++	} else {
++		if (!chg->wcin_ma)
++			dev_info(chg->dev, "wireless input present\n");
++		chg->wcin_ma = ma;
++		if (ma < MAX77705_WCIN_MAX_MA)
++			queue_delayed_work(chg->wqueue, &chg->wcin_work,
++					   msecs_to_jiffies(MAX77705_WCIN_STEP_MS));
++	}
++
++	power_supply_changed(chg->psy_chg);
++}
++
+ static int max77705_charger_initialize(struct max77705_charger_data *chg)
+ {
+ 	struct power_supply_battery_info *info;
+@@ -508,6 +630,15 @@ static int max77705_charger_initialize(struct max77705_charger_data *chg)
+ 	if (err)
+ 		goto err;
+ 
++	/*
++	 * Input voltage regulation (AICL) is the hardware's; a factory flow
++	 * can leave it disabled (CNFG_06 DIS_AICL), stock clears it too.
++	 */
++	err = regmap_update_bits(regmap, MAX77705_CHG_REG_CNFG_06,
++				 MAX77705_DIS_AICL_MASK, 0);
++	if (err)
++		goto err;
++
+ 	/* fast charge timer disable */
+ 	/* restart threshold disable */
+ 	/* pre-qual charge disable */
+@@ -553,13 +684,33 @@ static int max77705_charger_initialize(struct max77705_charger_data *chg)
+ 	if (err)
+ 		goto err;
+ 
+-	/* cv voltage 4.2V or 4.35V */
+-	/* MINVSYS 3.6V(default) */
+-	if (info->voltage_max_design_uv < 0) {
+-		dev_warn(chg->dev, "missing battery:voltage-max-design-microvolt\n");
+-		max77705_set_float_voltage(chg, 4200000);
++	/*
++	 * cv voltage: the battery's charge voltage if given, else its
++	 * design maximum, else 4.2V. MINVSYS 3.6V(default)
++	 */
++	if (info->constant_charge_voltage_max_uv > 0) {
++		err = max77705_set_float_voltage(chg, info->constant_charge_voltage_max_uv);
++	} else if (info->voltage_max_design_uv > 0) {
++		err = max77705_set_float_voltage(chg, info->voltage_max_design_uv);
+ 	} else {
+-		max77705_set_float_voltage(chg, info->voltage_max_design_uv);
++		dev_warn(chg->dev, "missing battery:voltage-max-design-microvolt\n");
++		err = max77705_set_float_voltage(chg, 4200000);
++	}
++	if (err)
++		goto err;
++
++	/*
++	 * fast-charge current from the battery, else left as found; the
++	 * 6-bit CHG_CC field tops out at 63 x 50 mA
++	 */
++	if (info->constant_charge_current_max_ua > 0) {
++		err = max77705_set_integer(chg, MAX77705_CHG_CC_LIM,
++					   MAX77705_CURRENT_CHGIN_MIN,
++					   max77705_charge_current_max(chg),
++					   MAX77705_CURRENT_CHG_STEP,
++					   info->constant_charge_current_max_ua);
++		if (err)
++			goto err;
+ 	}
+ 
+ 	err = regmap_field_write(chg->rfield[MAX77705_VCHGIN], MAX77705_VCHGIN_4_5);
+@@ -570,6 +721,18 @@ static int max77705_charger_initialize(struct max77705_charger_data *chg)
+ 	if (err)
+ 		goto err;
+ 
++	/* take both inputs (stock keeps WCINSEL and CHGINSEL set) */
++	err = regmap_update_bits(regmap, MAX77705_CHG_REG_CNFG_12,
++				 MAX77705_WCINSEL | MAX77705_CHGINSEL,
++				 MAX77705_WCINSEL | MAX77705_CHGINSEL);
++	if (err)
++		goto err;
++
++	err = regmap_update_bits(regmap, MAX77705_CHG_REG_CNFG_10, MAX77705_WCIN_LIM_MASK,
++				 MAX77705_WCIN_LIM(MAX77705_WCIN_START_MA));
++	if (err)
++		goto err;
++
+ 	/* Watchdog timer */
+ 	regmap_update_bits(regmap, MAX77705_CHG_REG_CNFG_00,
+ 				MAX77705_WDTEN_MASK, 0);
+@@ -599,6 +762,8 @@ static int max77705_charger_initialize(struct max77705_charger_data *chg)
+ static int max77705_charger_probe(struct i2c_client *i2c)
+ {
+ 	struct power_supply_config pscfg = {};
++	struct regulator_config rcfg = {};
++	struct regulator_dev *rdev;
+ 	struct max77705_charger_data *chg;
+ 	struct regmap_irq_chip *chip_desc;
+ 	struct device *dev;
+@@ -665,6 +830,19 @@ static int max77705_charger_probe(struct i2c_client *i2c)
+ 	if (ret)
+ 		return ret;
+ 
++	ret = devm_delayed_work_autocancel(dev, &chg->wcin_work, max77705_wcin_work);
++	if (ret)
++		return ret;
++
++	ret = devm_request_threaded_irq(dev, regmap_irq_get_virq(irq_data, MAX77705_WCIN_I),
++					NULL, max77705_wcin_irq,
++					IRQF_TRIGGER_NONE,
++					"wcin-irq", chg);
++	if (ret)
++		return ret;
++	/* a pad the phone was already lying on */
++	queue_delayed_work(chg->wqueue, &chg->wcin_work, 0);
++
+ 	ret = devm_request_threaded_irq(dev, regmap_irq_get_virq(irq_data, MAX77705_AICL_I),
+ 					NULL, max77705_aicl_irq,
+ 					IRQF_TRIGGER_NONE,
+@@ -676,6 +854,12 @@ static int max77705_charger_probe(struct i2c_client *i2c)
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to enable charge\n");
+ 
++	rcfg.dev = dev;
++	rcfg.driver_data = chg;
++	rdev = devm_regulator_register(dev, &max77705_otg_desc, &rcfg);
++	if (IS_ERR(rdev))
++		return dev_err_probe(dev, PTR_ERR(rdev), "failed to register OTG regulator\n");
++
+ 	return devm_add_action_or_reset(dev, max77705_charger_disable, chg);
+ }
+ 
+@@ -685,12 +869,24 @@ static const struct of_device_id max77705_charger_of_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, max77705_charger_of_match);
+ 
++/*
++ * A reset with the OTG boost running leaves the system unable to come
++ * back up: the boost keeps VBUS alive through the reset. Stop it first.
++ */
++static void max77705_charger_shutdown(struct i2c_client *i2c)
++{
++	struct max77705_charger_data *chg = i2c_get_clientdata(i2c);
++
++	regmap_field_update_bits(chg->rfield[MAX77705_MODE], MAX77705_OTG_CTRL, 0);
++}
++
+ static struct i2c_driver max77705_charger_driver = {
+ 	.driver = {
+ 		.name = "max77705-charger",
+ 		.of_match_table = max77705_charger_of_match,
+ 	},
+ 	.probe = max77705_charger_probe,
++	.shutdown = max77705_charger_shutdown,
+ };
+ module_i2c_driver(max77705_charger_driver);
+ 
+diff --git a/drivers/thermal/samsung/Kconfig b/drivers/thermal/samsung/Kconfig
+index e1e8035d2..0f28c0af2 100644
+--- a/drivers/thermal/samsung/Kconfig
++++ b/drivers/thermal/samsung/Kconfig
+@@ -10,3 +10,14 @@ config EXYNOS_THERMAL
+ 	  the TMU, reports temperature and handles cooling action if defined.
+ 	  This driver uses the Exynos core thermal APIs and TMU configuration
+ 	  data from the supported SoCs.
++
++config EXYNOS_ACPM_THERMAL
++	tristate "Exynos ACPM thermal management unit driver"
++	depends on THERMAL_OF
++	depends on HAS_IOMEM
++	depends on EXYNOS_ACPM_PROTOCOL
++	default ARCH_EXYNOS
++	help
++	  Thermal Management Unit (TMU) on Samsung Exynos SoCs whose sensors
++	  are driven by the ACPM firmware (GS101, Exynos 9820/9825): interrupt
++	  status from the registers, everything else over ACPM IPC.
+diff --git a/drivers/thermal/samsung/Makefile b/drivers/thermal/samsung/Makefile
+index f13940715..daed80647 100644
+--- a/drivers/thermal/samsung/Makefile
++++ b/drivers/thermal/samsung/Makefile
+@@ -4,3 +4,5 @@
+ #
+ obj-$(CONFIG_EXYNOS_THERMAL)			+= exynos_thermal.o
+ exynos_thermal-y				:= exynos_tmu.o
++obj-$(CONFIG_EXYNOS_ACPM_THERMAL)		+= exynos_acpm_thermal.o
++exynos_acpm_thermal-y				:= acpm-tmu.o
+diff --git a/drivers/thermal/samsung/acpm-tmu.c b/drivers/thermal/samsung/acpm-tmu.c
+new file mode 100644
+index 000000000..565c02add
+--- /dev/null
++++ b/drivers/thermal/samsung/acpm-tmu.c
+@@ -0,0 +1,701 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright 2019 Samsung Electronics Co., Ltd.
++ * Copyright 2025 Google LLC.
++ * Copyright 2026 Linaro Ltd.
++ */
++
++#include <linux/cleanup.h>
++#include <linux/clk.h>
++#include <linux/device/devres.h>
++#include <linux/err.h>
++#include <linux/firmware/samsung/exynos-acpm-protocol.h>
++#include <linux/interrupt.h>
++#include <linux/minmax.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/thermal.h>
++#include <linux/units.h>
++#include <dt-bindings/thermal/samsung,exynos9820-tmu-top.h>
++
++#include "../thermal_hwmon.h"
++
++#define EXYNOS_TMU_SENSOR(i)		BIT(i)
++#define EXYNOS_TMU_SENSORS_MAX_COUNT	16
++
++#define GS101_CPUCL2_SENSOR_MASK (EXYNOS_TMU_SENSOR(0) |	\
++				  EXYNOS_TMU_SENSOR(6) |	\
++				  EXYNOS_TMU_SENSOR(7) |	\
++				  EXYNOS_TMU_SENSOR(8) |	\
++				  EXYNOS_TMU_SENSOR(9))
++#define GS101_CPUCL1_SENSOR_MASK (EXYNOS_TMU_SENSOR(4) |	\
++				  EXYNOS_TMU_SENSOR(5))
++#define GS101_CPUCL0_SENSOR_MASK (EXYNOS_TMU_SENSOR(1) |	\
++				  EXYNOS_TMU_SENSOR(2))
++
++#define GS101_REG_INTPEND(i)		((i) * 0x50 + 0xf8)
++
++enum {
++	P0_INTPEND,
++	P1_INTPEND,
++	P2_INTPEND,
++	P3_INTPEND,
++	P4_INTPEND,
++	P5_INTPEND,
++	P6_INTPEND,
++	P7_INTPEND,
++	P8_INTPEND,
++	P9_INTPEND,
++	P10_INTPEND,
++	P11_INTPEND,
++	P12_INTPEND,
++	P13_INTPEND,
++	P14_INTPEND,
++	P15_INTPEND,
++	REG_INTPEND_COUNT,
++};
++
++struct acpm_tmu_sensor_group {
++	u16 mask;
++	u8 id;
++};
++
++struct acpm_tmu_sensor {
++	const struct acpm_tmu_sensor_group *group;
++	struct thermal_zone_device *tzd;
++	struct acpm_tmu_priv *priv;
++	struct mutex lock; /* protects sensor state */
++	bool enabled;
++};
++
++struct acpm_tmu_priv {
++	struct regmap_field *regmap_fields[REG_INTPEND_COUNT];
++	struct acpm_handle *handle;
++	struct device *dev;
++	struct clk_bulk_data *clks;
++	int num_clks;
++	unsigned int mbox_chan_id;
++	unsigned int num_sensors;
++	int irq;
++	bool polling_mode;
++	struct acpm_tmu_sensor sensors[] __counted_by(num_sensors);
++};
++
++struct acpm_tmu_driver_data {
++	const struct reg_field *reg_fields;
++	const struct acpm_tmu_sensor_group *sensor_groups;
++	unsigned int num_sensor_groups;
++	unsigned int mbox_chan_id;
++};
++
++#define ACPM_TMU_SENSOR_GROUP(_mask, _id)		\
++	{					\
++		.mask	= _mask,		\
++		.id	= _id,			\
++	}
++
++static const struct acpm_tmu_sensor_group gs101_sensor_groups[] = {
++	ACPM_TMU_SENSOR_GROUP(GS101_CPUCL2_SENSOR_MASK, 0),
++	ACPM_TMU_SENSOR_GROUP(GS101_CPUCL1_SENSOR_MASK, 1),
++	ACPM_TMU_SENSOR_GROUP(GS101_CPUCL0_SENSOR_MASK, 2),
++};
++
++static const struct reg_field gs101_reg_fields[REG_INTPEND_COUNT] = {
++	[P0_INTPEND] = REG_FIELD(GS101_REG_INTPEND(0), 0, 31),
++	[P1_INTPEND] = REG_FIELD(GS101_REG_INTPEND(1), 0, 31),
++	[P2_INTPEND] = REG_FIELD(GS101_REG_INTPEND(2), 0, 31),
++	[P3_INTPEND] = REG_FIELD(GS101_REG_INTPEND(3), 0, 31),
++	[P4_INTPEND] = REG_FIELD(GS101_REG_INTPEND(4), 0, 31),
++	[P5_INTPEND] = REG_FIELD(GS101_REG_INTPEND(5), 0, 31),
++	[P6_INTPEND] = REG_FIELD(GS101_REG_INTPEND(6), 0, 31),
++	[P7_INTPEND] = REG_FIELD(GS101_REG_INTPEND(7), 0, 31),
++	[P8_INTPEND] = REG_FIELD(GS101_REG_INTPEND(8), 0, 31),
++	[P9_INTPEND] = REG_FIELD(GS101_REG_INTPEND(9), 0, 31),
++	[P10_INTPEND] = REG_FIELD(GS101_REG_INTPEND(10), 0, 31),
++	[P11_INTPEND] = REG_FIELD(GS101_REG_INTPEND(11), 0, 31),
++	[P12_INTPEND] = REG_FIELD(GS101_REG_INTPEND(12), 0, 31),
++	[P13_INTPEND] = REG_FIELD(GS101_REG_INTPEND(13), 0, 31),
++	[P14_INTPEND] = REG_FIELD(GS101_REG_INTPEND(14), 0, 31),
++	[P15_INTPEND] = REG_FIELD(GS101_REG_INTPEND(15), 0, 31),
++};
++
++static const struct regmap_config gs101_regmap_config = {
++	.reg_bits = 32,
++	.reg_stride = 4,
++	.val_bits = 32,
++	.use_relaxed_mmio = true,
++	.max_register = GS101_REG_INTPEND(15),
++};
++
++static const struct acpm_tmu_driver_data acpm_tmu_gs101 = {
++	.reg_fields = gs101_reg_fields,
++	.sensor_groups = gs101_sensor_groups,
++	.num_sensor_groups = ARRAY_SIZE(gs101_sensor_groups),
++	.mbox_chan_id = 9,
++};
++
++static const struct acpm_tmu_sensor_group exynos9820_sensor_groups[] = {
++	ACPM_TMU_SENSOR_GROUP(0, EXYNOS9820_TMU_TOP_CPUCL2),
++	ACPM_TMU_SENSOR_GROUP(0, EXYNOS9820_TMU_TOP_CPUCL1),
++	ACPM_TMU_SENSOR_GROUP(0, EXYNOS9820_TMU_TOP_CPUCL0),
++	ACPM_TMU_SENSOR_GROUP(0, EXYNOS9820_TMU_TOP_G3D),
++	ACPM_TMU_SENSOR_GROUP(0, EXYNOS9820_TMU_TOP_ISP),
++};
++
++static const struct acpm_tmu_driver_data acpm_tmu_exynos9820 = {
++	.sensor_groups = exynos9820_sensor_groups,
++	.num_sensor_groups = ARRAY_SIZE(exynos9820_sensor_groups),
++	.mbox_chan_id = 9,
++};
++
++static int acpm_tmu_op_tz_control(struct acpm_tmu_sensor *sensor, bool on)
++{
++	struct acpm_tmu_priv *priv = sensor->priv;
++	struct acpm_handle *handle = priv->handle;
++	const struct acpm_tmu_ops *ops = &handle->ops->tmu;
++	int ret;
++
++	if (!priv->polling_mode) {
++		ret = ops->tz_control(handle, priv->mbox_chan_id,
++				      sensor->group->id, on);
++		if (ret)
++			return ret;
++	}
++
++	sensor->enabled = on;
++
++	return 0;
++}
++
++static void acpm_tmu_control_rollback(struct acpm_tmu_priv *priv, int start_idx)
++{
++	int i;
++
++	for (i = start_idx; i >= 0; i--) {
++		struct acpm_tmu_sensor *sensor = &priv->sensors[i];
++		int ret;
++
++		if (!sensor->tzd)
++			continue;
++
++		mutex_lock(&sensor->lock);
++		ret = acpm_tmu_op_tz_control(sensor, false);
++		mutex_unlock(&sensor->lock);
++		if (ret)
++			dev_err(priv->dev, "Rollback: Failed to disable sensor %d: %d\n",
++				i, ret);
++	}
++}
++
++static int acpm_tmu_control(struct acpm_tmu_priv *priv, bool on, bool rollback)
++{
++	struct device *dev = priv->dev;
++	int i, ret, err = 0;
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0)
++		return ret;
++
++	for (i = 0; i < priv->num_sensors; i++) {
++		struct acpm_tmu_sensor *sensor = &priv->sensors[i];
++
++		/* Skip sensors that weren't found in DT */
++		if (!sensor->tzd)
++			continue;
++
++		mutex_lock(&sensor->lock);
++		ret = acpm_tmu_op_tz_control(sensor, on);
++		mutex_unlock(&sensor->lock);
++		if (ret) {
++			if (!err)
++				err = ret;
++
++			/* On enable, stop on first error if rollback is requested */
++			if (on && rollback) {
++				acpm_tmu_control_rollback(priv, i - 1);
++				break;
++			}
++		}
++	}
++
++	pm_runtime_put_sync(dev);
++
++	return err;
++}
++
++static int acpm_tmu_get_temp(struct thermal_zone_device *tz, int *temp)
++{
++	struct acpm_tmu_sensor *sensor = thermal_zone_device_priv(tz);
++	struct acpm_tmu_priv *priv = sensor->priv;
++	struct acpm_handle *handle = priv->handle;
++	const struct acpm_tmu_ops *ops = &handle->ops->tmu;
++	struct device *dev = priv->dev;
++	int acpm_temp = 0, ret;
++
++	/*
++	 * Fast path: check locklessly if the sensor is enabled to avoid
++	 * expensive runtime PM operations when it is disabled. Any race with
++	 * concurrent disabling is caught by the second check under the lock
++	 * after PM resume.
++	 */
++	if (!sensor->enabled)
++		return -EAGAIN;
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0)
++		return ret;
++
++	scoped_guard(mutex, &sensor->lock) {
++		if (!sensor->enabled) {
++			ret = -EAGAIN;
++		} else {
++			ret = ops->read_temp(handle, priv->mbox_chan_id,
++					     sensor->group->id, &acpm_temp);
++		}
++	}
++
++	pm_runtime_put_autosuspend(dev);
++
++	if (ret)
++		return ret;
++
++	*temp = acpm_temp * MILLIDEGREE_PER_DEGREE;
++
++	return 0;
++}
++
++static int acpm_tmu_update_thresholds(struct acpm_tmu_sensor *sensor,
++				      u8 thresholds[2], u8 inten)
++{
++	struct acpm_tmu_priv *priv = sensor->priv;
++	struct acpm_handle *handle = priv->handle;
++	const struct acpm_tmu_ops *ops = &handle->ops->tmu;
++	unsigned int mbox_chan_id = priv->mbox_chan_id;
++	u8 acpm_sensor_id = sensor->group->id;
++	bool was_enabled;
++	int ret, restore_ret;
++
++	guard(mutex)(&sensor->lock);
++
++	was_enabled = sensor->enabled;
++
++	if (was_enabled) {
++		ret = acpm_tmu_op_tz_control(sensor, false);
++		if (ret)
++			return ret;
++	}
++
++	ret = ops->set_threshold(handle, mbox_chan_id, acpm_sensor_id,
++				 thresholds, 2);
++	if (!ret) {
++		ret = ops->set_interrupt_enable(handle, mbox_chan_id,
++						acpm_sensor_id, inten);
++	}
++
++	if (was_enabled) {
++		restore_ret = acpm_tmu_op_tz_control(sensor, true);
++		if (restore_ret)
++			dev_err(priv->dev, "Failed to restore sensor state: %d\n",
++				restore_ret);
++		if (!ret)
++			ret = restore_ret;
++	}
++
++	return ret;
++}
++
++static int acpm_tmu_set_trips(struct thermal_zone_device *tz, int low, int high)
++{
++	struct acpm_tmu_sensor *sensor = thermal_zone_device_priv(tz);
++	struct acpm_tmu_priv *priv = sensor->priv;
++	struct device *dev = priv->dev;
++	u8 thresholds[2] = {};
++	u8 inten = 0;
++	int ret;
++
++	/* If a valid lower bound exists, set the threshold and enable its interrupt */
++	if (low > -INT_MAX) {
++		thresholds[0] = clamp_val(low / MILLIDEGREE_PER_DEGREE, 0, 255);
++		inten |= BIT(0);
++	}
++
++	/* If a valid upper bound exists, set the threshold and enable its interrupt */
++	if (high < INT_MAX) {
++		thresholds[1] = clamp_val(high / MILLIDEGREE_PER_DEGREE, 0, 255);
++		inten |= BIT(1);
++	}
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret)
++		return ret;
++
++	ret = acpm_tmu_update_thresholds(sensor, thresholds, inten);
++
++	pm_runtime_put_autosuspend(dev);
++
++	return ret;
++}
++
++static const struct thermal_zone_device_ops acpm_tmu_sensor_ops = {
++	.get_temp = acpm_tmu_get_temp,
++	.set_trips = acpm_tmu_set_trips,
++};
++
++static const struct thermal_zone_device_ops acpm_tmu_sensor_polling_ops = {
++	.get_temp = acpm_tmu_get_temp,
++};
++
++static int acpm_tmu_has_pending_irq(struct acpm_tmu_sensor *sensor,
++				    bool *pending_irq)
++{
++	struct acpm_tmu_priv *priv = sensor->priv;
++	unsigned long mask = sensor->group->mask;
++	int i, ret;
++	u32 val;
++
++	guard(mutex)(&sensor->lock);
++
++	for_each_set_bit(i, &mask, EXYNOS_TMU_SENSORS_MAX_COUNT) {
++		ret = regmap_field_read(priv->regmap_fields[i], &val);
++		if (ret)
++			return ret;
++
++		if (val) {
++			*pending_irq = true;
++			break;
++		}
++	}
++
++	return 0;
++}
++
++static irqreturn_t acpm_tmu_thread_fn(int irq, void *id)
++{
++	struct acpm_tmu_priv *priv = id;
++	struct acpm_handle *handle = priv->handle;
++	const struct acpm_tmu_ops *ops = &handle->ops->tmu;
++	struct device *dev = priv->dev;
++	bool handled = false;
++	int i, ret;
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret) {
++		dev_err(dev, "Failed to resume: %d\n", ret);
++		return IRQ_NONE;
++	}
++
++	for (i = 0; i < priv->num_sensors; i++) {
++		struct acpm_tmu_sensor *sensor = &priv->sensors[i];
++		bool pending_irq = false;
++
++		if (!sensor->tzd)
++			continue;
++
++		ret = acpm_tmu_has_pending_irq(sensor, &pending_irq);
++		if (ret || !pending_irq)
++			continue;
++
++		handled = true;
++
++		scoped_guard(mutex, &sensor->lock) {
++			ret = ops->clear_tz_irq(handle, priv->mbox_chan_id,
++						sensor->group->id);
++			if (ret)
++				dev_err(priv->dev, "Sensor %d: failed to clear IRQ (%d)\n",
++					i, ret);
++		}
++
++		thermal_zone_device_update(sensor->tzd,
++					   THERMAL_EVENT_UNSPECIFIED);
++	}
++
++	pm_runtime_put_autosuspend(dev);
++
++	return handled ? IRQ_HANDLED : IRQ_NONE;
++}
++
++static const struct of_device_id acpm_tmu_match[] = {
++	{
++		.compatible = "google,gs101-tmu-top",
++		.data = &acpm_tmu_gs101,
++	},
++	{
++		.compatible = "samsung,exynos9820-tmu-top",
++		.data = &acpm_tmu_exynos9820,
++	},
++	{ /* sentinel */ },
++};
++MODULE_DEVICE_TABLE(of, acpm_tmu_match);
++
++static int acpm_tmu_probe(struct platform_device *pdev)
++{
++	const struct acpm_tmu_driver_data *data;
++	struct acpm_handle *acpm_handle;
++	struct device *dev = &pdev->dev;
++	struct acpm_tmu_priv *priv;
++	struct regmap *regmap;
++	void __iomem *base;
++	int i, ret;
++
++	data = device_get_match_data(dev);
++	if (!data)
++		return -EINVAL;
++
++	acpm_handle = devm_acpm_get_by_phandle(dev);
++	if (IS_ERR(acpm_handle))
++		return dev_err_probe(dev, PTR_ERR(acpm_handle),
++				     "Failed to get ACPM handle\n");
++
++	priv = devm_kzalloc(dev,
++			    struct_size(priv, sensors, data->num_sensor_groups),
++			    GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++
++	priv->dev = dev;
++	priv->handle = acpm_handle;
++	priv->mbox_chan_id = data->mbox_chan_id;
++	priv->num_sensors = data->num_sensor_groups;
++	priv->polling_mode = !data->reg_fields;
++
++	platform_set_drvdata(pdev, priv);
++
++	if (!priv->polling_mode) {
++		base = devm_platform_ioremap_resource(pdev, 0);
++		if (IS_ERR(base))
++			return dev_err_probe(dev, PTR_ERR(base),
++					     "Failed to ioremap resource\n");
++
++		regmap = devm_regmap_init_mmio(dev, base, &gs101_regmap_config);
++		if (IS_ERR(regmap))
++			return dev_err_probe(dev, PTR_ERR(regmap),
++					     "Failed to init regmap\n");
++
++		ret = devm_regmap_field_bulk_alloc(dev, regmap,
++						   priv->regmap_fields,
++						   data->reg_fields,
++						   REG_INTPEND_COUNT);
++		if (ret)
++			return dev_err_probe(
++				dev, ret, "Unable to map syscon registers\n");
++
++		priv->irq = platform_get_irq(pdev, 0);
++		if (priv->irq < 0)
++			return dev_err_probe(dev, priv->irq,
++					     "Failed to get irq\n");
++	}
++
++	ret = devm_clk_bulk_get_all(dev, &priv->clks);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "Failed to get clocks\n");
++	priv->num_clks = ret;
++
++	pm_runtime_set_autosuspend_delay(dev, 100);
++	pm_runtime_use_autosuspend(dev);
++
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "Failed to enable runtime PM\n");
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "Failed to resume device\n");
++
++	ret = acpm_handle->ops->tmu.init(acpm_handle, priv->mbox_chan_id);
++	if (ret) {
++		ret = dev_err_probe(dev, ret, "Failed to init TMU\n");
++		goto err_pm_put;
++	}
++
++	for (i = 0; i < priv->num_sensors; i++) {
++		struct acpm_tmu_sensor *sensor = &priv->sensors[i];
++
++		mutex_init(&sensor->lock);
++		sensor->group = &data->sensor_groups[i];
++		sensor->priv = priv;
++
++		sensor->tzd = devm_thermal_of_zone_register(
++			dev, i, sensor,
++			priv->polling_mode ? &acpm_tmu_sensor_polling_ops :
++					     &acpm_tmu_sensor_ops);
++		if (IS_ERR(sensor->tzd)) {
++			ret = PTR_ERR(sensor->tzd);
++			if (ret == -ENODEV) {
++				sensor->tzd = NULL;
++				dev_dbg(dev, "Sensor %d not used in DT, skipping\n", i);
++				continue;
++			}
++
++			ret = dev_err_probe(dev, ret, "Failed to register sensor %d\n", i);
++			goto err_rollback;
++		}
++
++		mutex_lock(&sensor->lock);
++		ret = acpm_tmu_op_tz_control(sensor, true);
++		mutex_unlock(&sensor->lock);
++		if (ret) {
++			ret = dev_err_probe(dev, ret, "Failed to enable sensor %d\n", i);
++			goto err_rollback;
++		}
++
++		thermal_zone_device_update(sensor->tzd,
++					   THERMAL_EVENT_UNSPECIFIED);
++
++		ret = devm_thermal_add_hwmon_sysfs(dev, sensor->tzd);
++		if (ret)
++			dev_warn(dev, "Failed to add hwmon sysfs!\n");
++	}
++
++	if (!priv->polling_mode) {
++		ret = devm_request_threaded_irq(dev, priv->irq, NULL,
++						acpm_tmu_thread_fn,
++						IRQF_ONESHOT, dev_name(dev),
++						priv);
++		if (ret) {
++			ret = dev_err_probe(dev, ret,
++					    "Failed to request irq\n");
++			goto err_rollback;
++		}
++	}
++
++	pm_runtime_put_autosuspend(dev);
++
++	return 0;
++
++err_rollback:
++	acpm_tmu_control_rollback(priv, i - 1);
++err_pm_put:
++	pm_runtime_dont_use_autosuspend(dev);
++	pm_runtime_put_sync(dev);
++	return ret;
++}
++
++static void acpm_tmu_remove(struct platform_device *pdev)
++{
++	struct acpm_tmu_priv *priv = platform_get_drvdata(pdev);
++
++	if (!priv->polling_mode) {
++		/* Stop IRQ first to prevent race with thread_fn */
++		disable_irq(priv->irq);
++	}
++
++	/*
++	 * Disable autosuspend to force the subsequent pm_runtime_put_sync()
++	 * inside acpm_tmu_control() to synchronously suspend the device
++	 * immediately, preventing clock leaks when the driver is removed.
++	 */
++	pm_runtime_dont_use_autosuspend(&pdev->dev);
++	acpm_tmu_control(priv, false, false);
++}
++
++static int acpm_tmu_suspend(struct device *dev)
++{
++	struct acpm_tmu_priv *priv = dev_get_drvdata(dev);
++	struct acpm_handle *handle = priv->handle;
++	const struct acpm_tmu_ops *ops = &handle->ops->tmu;
++	int ret, restore_ret;
++
++	ret = acpm_tmu_control(priv, false, false);
++	if (ret)
++		goto err_restore_sensors;
++
++	/* APB clock not required for this specific msg */
++	ret = ops->suspend(handle, priv->mbox_chan_id);
++	if (ret)
++		goto err_restore_sensors;
++
++	ret = pm_runtime_force_suspend(dev);
++	if (ret)
++		goto err_resume_acpm;
++
++	return 0;
++
++err_resume_acpm:
++	restore_ret = ops->resume(handle, priv->mbox_chan_id);
++	if (restore_ret)
++		dev_err(dev, "Failed to resume ACPM after force suspend failure: %d\n",
++			restore_ret);
++
++err_restore_sensors:
++	restore_ret = acpm_tmu_control(priv, true, false);
++	if (restore_ret)
++		dev_err(dev, "Failed to re-enable TMU after suspend failure: %d\n",
++			restore_ret);
++
++	return ret;
++}
++
++static int acpm_tmu_resume(struct device *dev)
++{
++	struct acpm_tmu_priv *priv = dev_get_drvdata(dev);
++	struct acpm_handle *handle = priv->handle;
++	const struct acpm_tmu_ops *ops = &handle->ops->tmu;
++	int ret, restore_ret;
++
++	/* APB clock not required for this specific msg */
++	ret = ops->resume(handle, priv->mbox_chan_id);
++	if (ret)
++		return ret;
++
++	ret = pm_runtime_force_resume(dev);
++	if (ret)
++		goto err_suspend_acpm;
++
++	ret = acpm_tmu_control(priv, true, true);
++	if (ret)
++		goto err_suspend_pm;
++
++	return 0;
++
++err_suspend_pm:
++	restore_ret = pm_runtime_force_suspend(dev);
++	if (restore_ret)
++		dev_err(dev, "Failed to force suspend during resume rollback: %d\n",
++			restore_ret);
++err_suspend_acpm:
++	restore_ret = ops->suspend(handle, priv->mbox_chan_id);
++	if (restore_ret)
++		dev_err(dev, "Failed to suspend ACPM during resume rollback: %d\n",
++			restore_ret);
++	return ret;
++}
++
++static int acpm_tmu_runtime_suspend(struct device *dev)
++{
++	struct acpm_tmu_priv *priv = dev_get_drvdata(dev);
++
++	clk_bulk_disable_unprepare(priv->num_clks, priv->clks);
++
++	return 0;
++}
++
++static int acpm_tmu_runtime_resume(struct device *dev)
++{
++	struct acpm_tmu_priv *priv = dev_get_drvdata(dev);
++
++	return clk_bulk_prepare_enable(priv->num_clks, priv->clks);
++}
++
++static const struct dev_pm_ops acpm_tmu_pm_ops = {
++	SYSTEM_SLEEP_PM_OPS(acpm_tmu_suspend, acpm_tmu_resume)
++	RUNTIME_PM_OPS(acpm_tmu_runtime_suspend, acpm_tmu_runtime_resume, NULL)
++};
++
++static struct platform_driver acpm_tmu_driver = {
++	.driver = {
++		.name   = "gs-tmu",
++		.pm     = pm_ptr(&acpm_tmu_pm_ops),
++		.of_match_table = acpm_tmu_match,
++	},
++	.probe = acpm_tmu_probe,
++	.remove = acpm_tmu_remove,
++};
++module_platform_driver(acpm_tmu_driver);
++
++MODULE_AUTHOR("Tudor Ambarus <tudor.ambarus@linaro.org>");
++MODULE_DESCRIPTION("Samsung Exynos ACPM TMU Driver");
++MODULE_LICENSE("GPL");
+diff --git a/include/dt-bindings/thermal/samsung,exynos9820-tmu-top.h b/include/dt-bindings/thermal/samsung,exynos9820-tmu-top.h
+new file mode 100644
+index 000000000..643c058d2
+--- /dev/null
++++ b/include/dt-bindings/thermal/samsung,exynos9820-tmu-top.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++/*
++ * Copyright (c) 2026 chiffathefox <chiffathefoxx@gmail.com>
++ *
++ * Device Tree binding constants for Samsung exynos9820 TMU clock controller.
++ */
++
++#ifndef _DT_BINDINGS_CLOCK_SAMSUNG_EXYNOS9820_TMU_TOP_H
++#define _DT_BINDINGS_CLOCK_SAMSUNG_EXYNOS9820_TMU_TOP_H
++
++#define EXYNOS9820_TMU_TOP_CPUCL2			0
++#define EXYNOS9820_TMU_TOP_CPUCL1			1
++#define EXYNOS9820_TMU_TOP_CPUCL0			2
++#define EXYNOS9820_TMU_TOP_G3D  			3
++#define EXYNOS9820_TMU_TOP_ISP  			4
++
++#endif /* _DT_BINDINGS_CLOCK_SAMSUNG_EXYNOS9820_TMU_TOP_H */
+diff --git a/include/linux/mfd/max77705-private.h b/include/linux/mfd/max77705-private.h
+index 214de7fee..a7ff045bb 100644
+--- a/include/linux/mfd/max77705-private.h
++++ b/include/linux/mfd/max77705-private.h
+@@ -57,6 +57,8 @@ enum max77705_hw_rev {
+ 	MAX77705_PASS3
+ };
+ 
++#define MAX77705_SUPPORTED_REVISIONS (BIT(MAX77705_PASS2) | BIT(MAX77705_PASS3))
++
+ enum max77705_reg {
+ 	MAX77705_PMIC_REG_PMICID1		= 0x00,
+ 	MAX77705_PMIC_REG_PMICREV		= 0x01,
+diff --git a/include/linux/power/max77705_charger.h b/include/linux/power/max77705_charger.h
+index b3950ce06..6ea6641dd 100644
+--- a/include/linux/power/max77705_charger.h
++++ b/include/linux/power/max77705_charger.h
+@@ -94,6 +94,7 @@
+ #define MAX77705_B2SOVRC_5_0A		9
+ 
+ /* MAX77705_CHG_CNFG_06 */
++#define MAX77705_DIS_AICL_MASK		BIT(4)
+ #define MAX77705_WDTCLR_SHIFT		0
+ #define MAX77705_WDTCLR_MASK		GENMASK(1, 0)
+ #define MAX77705_WDTCLR			1
+@@ -121,6 +122,17 @@
+ /* REG=4.5V, UVLO=4.7V */
+ #define MAX77705_WCIN_4_5		0
+ #define MAX77705_DISABLE_SKIP		1
++#define MAX77705_WCINSEL		BIT(6)
++#define MAX77705_CHGINSEL		BIT(5)
++
++/* MAX77705_CHG_REG_CNFG_10: WCIN input current, 25 mA steps from 100 mA */
++#define MAX77705_WCIN_LIM_MASK		GENMASK(5, 0)
++#define MAX77705_WCIN_LIM(ma)		((ma) / 25 - 1)
++/* stock: Qi (5 V) is ramped from 480 mA to 820 mA in 100 mA steps */
++#define MAX77705_WCIN_START_MA		480
++#define MAX77705_WCIN_MAX_MA		820
++#define MAX77705_WCIN_STEP_MA		100
++#define MAX77705_WCIN_STEP_MS		500
+ #define MAX77705_AUTO_SKIP		0
+ 
+ #define AICL_WORK_DELAY_MS		100
+@@ -187,6 +199,8 @@ struct max77705_charger_data {
+ 	struct power_supply_battery_info *bat_info;
+ 	struct workqueue_struct *wqueue;
+ 	struct work_struct	chgin_work;
++	struct delayed_work	wcin_work;
++	int			wcin_ma;	/* WCIN limit the ramp is at */
+ 	struct power_supply	*psy_chg;
+ };
+ 
