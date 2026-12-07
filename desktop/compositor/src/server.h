@@ -57,6 +57,7 @@ struct iol_server {
 	struct wlr_scene_tree *layers[IOL_LAYER_COUNT];
 
 	float scale;			/* output scale, -S or IOLITE_SCALE */
+	int safe_top;			/* panel px kept free at the top, IOLITE_SAFE_TOP */
 	bool debug_fps;			/* IOLITE_DEBUG_FPS=1 */
 
 	struct wl_list outputs;		/* iol_output.link */

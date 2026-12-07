@@ -19,6 +19,8 @@ void shell_ready(struct iol_server *server);
 /* Logical px at the bottom of the panel kept free for the shell (the gesture
  * bar). Apps and layer-shell surfaces (keyboard, home) are laid out above. */
 int shell_reserved_bottom(struct iol_server *server);
+/* Logical px at the top that apps never get (camera, damaged corner). */
+int shell_reserved_top(struct iol_server *server);
 
 /* The panel's full/usable area changed (startup, layer-shell exclusive zones). */
 void shell_output_changed(struct iol_server *server);

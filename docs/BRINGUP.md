@@ -365,9 +365,12 @@ Known:
 - "swiotlb buffer is full" when wlroots tries direct scanout of a client's
   GPU buffer above 4 GiB: harmless fallback to compositing. Proper fix: the
   DPU SysMMU (exynos-iommu v7 + DT version) or reject such imports early.
-- tools/fbview fbgrab reads 0xca000000, which is stale once the driver flips
-  to its own buffers: switch the PC viewer to Wayland screencopy (grim is
-  installed on the phone).
+- (fixed 2026-12-07) the PC viewer showed a stale 0xca000000 once the driver
+  flipped to its own buffers. Those live in CMA = RAM, which /dev/mem may not
+  map (STRICT_DEVMEM). fbgrab now captures with wlr-screencopy (copy_with_damage:
+  a static screen costs 0% CPU, the old /dev/mem reader ~70% of a core) when
+  built on the phone (platform/tools/fbview/build-phone.sh), and falls back to
+  the decon fbdev (fbcon), then 0xca000000 (initramfs, simpledrm), then fb0 (flasher).
 - Brightness is AOR only (quadratic over 0x0BC6..0x0014), not Samsung's
   calibrated gamma per nit level. No HBM.
 - Not done: panel sleep (0x10/0x11) + DECON stop for real power saving,
@@ -416,3 +419,21 @@ MIPI and D-PHY status and a FIFO-empty bit. Read as "the LPM snapshot caught a f
 transfer"; not proven. Driver takes over on both, iolite-wm runs, vblank IRQs arrive.
 Decision: same driver for both, no LPM special case; the power check is the guard.
 Brightness S-Boot set is not readable (no DSI read path); the driver sets its own (160).
+
+## Panel check: colours, camera hole, damaged corner (2026-12-07)
+
+Test pattern on the decon fbdev (iolite-wm stopped, `fbsplash measure.bgra`),
+read off a photo of the panel:
+- Colours right: RED/GREEN/BLUE bars show as labelled (IDMA format 0 =
+  ARGB8888 1:1 confirmed). The first 2-3 grey steps (0, 8, 16 of 255) look
+  equally black at brightness 160: normal OLED black crush.
+- Camera hole: panel x ~675..765, y ~30..115 (centre ~720,72, ~90 px across).
+- This phone's panel is dead in the top-right corner: from x ~1290 at the top
+  edge, narrowing to the right edge by y ~240; cracks reach left to x ~1250.
+- Curved edges: every column is visible; the outer ~20-30 px are squeezed.
+- Brightness 40/60/100 seen changing on the panel; `video` group may write
+  /sys/class/backlight/panel/{brightness,bl_power} (udev 70-iolite-backlight.rules).
+
+iolite-wm keeps the top 260 panel px out of the apps' area (IOLITE_SAFE_TOP,
+0 disables): camera and damaged corner both end above it. A status bar
+(layer surface with an exclusive zone) draws in that strip.

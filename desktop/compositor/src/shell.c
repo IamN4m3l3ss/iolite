@@ -16,6 +16,7 @@
  *
  * Coordinates are logical pixels (panel 1440x3040 at scale 3 = 480x1013).
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <linux/input-event-codes.h>
@@ -171,6 +172,11 @@ void shell_ready(struct iol_server *server)
 	/* WAYLAND_DISPLAY is set now: start the shell's own clients. */
 	spawn("exec " HOME_APP);
 	spawn("exec " KEYBOARD " --hidden");
+}
+
+int shell_reserved_top(struct iol_server *server)
+{
+	return (int)ceilf(server->safe_top / server->scale);
 }
 
 int shell_reserved_bottom(struct iol_server *server)

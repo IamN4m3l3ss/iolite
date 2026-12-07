@@ -3,6 +3,8 @@ Description=iolite panel stream for the PC viewer (tcp 9100, usb link only)
 After=network.target
 
 [Service]
+# captures from the compositor (alarm's wayland-0) when it runs, else the framebuffer
+Environment=XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0
 ExecStart=/usr/local/bin/fbgrab --listen 9100 3 15
 Restart=always
 RestartSec=2

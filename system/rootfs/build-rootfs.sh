@@ -21,6 +21,8 @@ STAGE="$1"; TARBALL="$2"; IMG="$3"; PUBKEY="$4"; OVERLAY="$5"; GEN="$6"
 bsdtar -xpf "$TARBALL" -C "$STAGE"
 
 echo d2s > "$STAGE/etc/hostname"
+# alarm may set panel brightness (udev 70-iolite-backlight.rules gives video g+w)
+sed -i -E 's/^(video:[^:]*:[0-9]+:)(.*)$/\1\2,alarm/; s/^(video:[^:]*:[0-9]+:),alarm$/\1alarm/' "$STAGE/etc/group"
 
 # Serial login on the USB ACM gadget (PC: /dev/ttyACM0)
 ln -sf /usr/lib/systemd/system/serial-getty@.service \

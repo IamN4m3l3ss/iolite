@@ -1,0 +1,3 @@
+# Panel brightness and power for the video group (the shell's slider runs as
+# the user, not root).
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video /sys%p/brightness /sys%p/bl_power", RUN+="/usr/bin/chmod g+w /sys%p/brightness /sys%p/bl_power"

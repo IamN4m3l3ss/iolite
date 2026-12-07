@@ -29,8 +29,17 @@ void layers_arrange(struct iol_server *server)
 	usable.height -= shell_reserved_bottom(server);
 	struct iol_layer_surface *ls;
 
-	/* Surfaces that reserve space go first, so the others see the rest. */
+	/* Surfaces that reserve space go first, so the others see the rest.
+	 * A top bar's exclusive zone and the safe area overlap: apps start
+	 * below whichever reaches further down. */
 	for (int pass = 0; pass < 2; pass++) {
+		if (pass == 1) {
+			int top = full.y + shell_reserved_top(server);
+			if (usable.y < top) {
+				usable.height -= top - usable.y;
+				usable.y = top;
+			}
+		}
 		wl_list_for_each(ls, &server->layer_surfaces, link) {
 			struct wlr_layer_surface_v1 *l = ls->layer;
 			if (!l->initialized)

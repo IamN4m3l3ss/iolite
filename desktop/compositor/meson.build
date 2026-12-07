@@ -20,5 +20,5 @@ executable('iolite-wm',
   server_src,
   dependencies: [dependency('wlroots-0.20'), dependency('scenefx-0.5'),
                  dependency('pixman-1'), dependency('wayland-server'),
-                 dependency('xkbcommon')],
+                 dependency('xkbcommon'), cc.find_library('m')],
   install: true)
