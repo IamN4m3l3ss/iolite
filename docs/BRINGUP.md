@@ -354,6 +354,8 @@ Results (2026-12-07): iolite-wm 60.0 fps, render+commit ~1 ms, commit to
 panel 15.8 ms (one frame; simpledrm was ~29 ms of CPU copy + scanout), 0
 vblank IRQs while idle (panel self-refresh), brightness 0/40/160/255 and
 screen off/on over DSI without errors, fbcon/fbdev updates reach the panel.
+Seen on the panel (user, 2026-12-07 17:40): brightness 40/60/100 visibly
+changes the screen. The sysfs file is root-only (use `echo N | sudo tee`).
 Default since BOOT 93988977: the initramfs binds it in enter_arch
 (`display_takeover`); "Start iolite (safe display)" in Boot options (hold
 Vol-Down) or `iolite.safedisplay` skips it (/run/iolite-safe-display).
