@@ -66,7 +66,7 @@ Item {
                 onTextChanged: ProcessList.search = text
                 Text {
                     visible: !search.text
-                    text: "Search by name, command or PID"
+                    text: "Search"
                     color: Theme.m3onSurfaceVariant
                     font: search.font
                 }
@@ -211,13 +211,6 @@ Item {
                         Processes.refresh()
                     }
                 }
-            }
-            Text {
-                visible: !!page.pinned.kernel
-                text: "Kernel thread: part of the system, can't be stopped."
-                color: Theme.m3onSurfaceVariant
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall
             }
         }
     }

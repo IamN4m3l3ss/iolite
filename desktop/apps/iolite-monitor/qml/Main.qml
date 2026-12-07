@@ -64,9 +64,9 @@ Window {
             Text {
                 width: parent.width
                 elide: Text.ElideRight
-                text: win.page === 1 ? System.processCount + " processes · tap one to pin it"
+                text: win.page === 1 ? System.processCount + " processes"
                       : win.inDetail ? perf.detailSubtitle
-                      : "Exynos 9825 · up " + Math.floor(System.uptime / 3600) + " h " + Math.floor(System.uptime % 3600 / 60) + " min"
+                      : "up " + Math.floor(System.uptime / 3600) + " h " + Math.floor(System.uptime % 3600 / 60) + " min"
                 color: Theme.m3onSurfaceVariant
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody

@@ -53,6 +53,7 @@ Item {
             spacing: Theme.gap
             Tile {
                 name: "CPU"
+                device: "Exynos 9825"
                 value: F.percent(System.cpuUsage)
                 detail: System.cpuCount + " cores · " + System.processCount + " processes"
                 values: System.cpuHistory
@@ -62,7 +63,8 @@ Item {
             Tile {
                 name: "GPU"
                 value: System.gpuBusy >= 0 ? F.percent(System.gpuBusy) : F.bytes(System.gpuMemory)
-                detail: System.gpuBusy >= 0 ? System.gpuName : "graphics memory · " + System.gpuName
+                device: "Mali-G76 MP12"
+                detail: F.bytes(System.gpuMemory) + " graphics memory"
                 values: System.gpuBusy >= 0 ? System.gpuHistory : System.gpuMemHistory
                 maxValue: System.gpuBusy >= 0 ? 1 : 0
                 accent: Theme.m3tertiary
@@ -70,6 +72,7 @@ Item {
             }
             Tile {
                 name: "Memory"
+                device: "LPDDR4X"
                 value: F.bytes(System.memUsed) + " / " + F.bytes(System.memTotal)
                 detail: F.percent(perf.memShare) + " in use · " + F.bytes(System.memCached) + " cached"
                 values: System.memHistory
@@ -79,7 +82,8 @@ Item {
             Tile {
                 name: "Network"
                 value: "↓ " + F.rate(System.netRx)
-                detail: (System.netInterface || "no interface") + " · ↑ " + F.rate(System.netTx)
+                device: System.netInterface
+                detail: "↑ " + F.rate(System.netTx)
                 values: System.netRxHistory
                 values2: System.netTxHistory
                 maxValue: 0
@@ -89,7 +93,8 @@ Item {
             Tile {
                 name: "Disk"
                 value: F.percent(System.diskBusy)
-                detail: "UFS · R " + F.rate(System.diskRead) + " · W " + F.rate(System.diskWrite)
+                device: "UFS 3.0"
+                detail: "R " + F.rate(System.diskRead) + " · W " + F.rate(System.diskWrite)
                 values: System.diskHistory
                 accent: Theme.m3secondary
                 onClicked: perf.detail = "disk"
@@ -97,8 +102,8 @@ Item {
             Tile {
                 name: "Temperature"
                 available: System.thermals.length > 0
-                value: available ? perf.hottest.toFixed(0) + " °C" : "No sensors yet"
-                detail: available ? "hottest of " + System.thermals.length + " sensors" : "needs the Exynos thermal (TMU) driver"
+                value: available ? perf.hottest.toFixed(0) + " °C" : "–"
+                detail: available ? "hottest of " + System.thermals.length + " sensors" : ""
                 values: System.thermalHistory
                 maxValue: 100
                 accent: Theme.m3tertiary
@@ -107,8 +112,8 @@ Item {
             Tile {
                 name: "Battery"
                 available: perf.battery !== null && perf.battery.capacity >= 0
-                value: available ? Math.round(perf.battery.capacity) + "%" : "No battery data yet"
-                detail: available ? perf.battery.status : "needs the fuel-gauge driver"
+                value: available ? Math.round(perf.battery.capacity) + "%" : "–"
+                detail: available ? perf.battery.status : ""
                 values: System.batteryHistory
                 maxValue: 100
                 accent: Theme.m3secondary
@@ -139,14 +144,6 @@ Item {
         }
     }
 
-    component Note: Text {
-        width: parent ? parent.width : 0
-        wrapMode: Text.WordWrap
-        color: Theme.m3onSurfaceVariant
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontBody
-        lineHeight: 1.15
-    }
     component Section: Text {
         color: Theme.m3onSurface
         font.family: Theme.fontFamily
@@ -167,7 +164,7 @@ Item {
                 ["Up time", F.duration(System.uptime)],
                 ["Load average", System.loadAverage],
                 ["Cores", System.clusters.map(c => c.cores.length + "× " + c.name).join("\n")],
-                ["Speed", System.cpuFreqKnown ? "see cores" : "no cpufreq driver yet"],
+                ["Speed", System.cpuFreqKnown ? "see cores" : "–"],
             ]
             Section { text: "Cores" }
             Repeater {
@@ -229,7 +226,7 @@ Item {
                 ["Utilisation", System.gpuBusy >= 0 ? F.percent(System.gpuBusy) : "not measured"],
                 ["Graphics memory", F.bytes(System.gpuMemory)],
                 ["Apps using the GPU", String(System.gpuClients)],
-                ["Clock speed", "no devfreq driver yet"],
+                ["Clock speed", "–"],
             ]
             Section { visible: System.gpuBusy >= 0; text: "Graphics memory" }
             FramedGraph {
@@ -241,16 +238,6 @@ Item {
                 topLabel: ""
                 length: System.historyLength
                 color: Theme.m3tertiary
-            }
-            Note {
-                visible: System.gpuBusy < 0
-                text: "Everything on screen is drawn by this GPU through the panfrost driver. "
-                      + "How busy it is can only be measured when panfrost times every GPU job, "
-                      + "which it does with its \"profiling\" switch on. That is off for now."
-            }
-            Note {
-                text: "Usage is the time the GPU spends on jobs (panfrost times each one). "
-                      + "Graphics memory counts the apps of your session."
             }
         }
     }
@@ -281,9 +268,6 @@ Item {
                 barColor: Theme.m3secondary
                 barColor2: Theme.alpha(Theme.m3secondary, 0.35)
             }
-            Note {
-                text: "Solid: in use by apps. Light: cache, which the system hands back as soon as an app needs it. Rest: free."
-            }
         }
     }
 
@@ -301,9 +285,8 @@ Item {
                 ["Receive", F.rate(System.netRx)],
                 ["Send", F.rate(System.netTx)],
                 ["Interface", System.netInterface || "none"],
-                ["Wi-Fi", "no driver yet"],
+                ["Wi-Fi", "–"],
             ]
-            Note { text: "Purple: received. Teal: sent. Scaled to the busiest second shown." }
         }
     }
 
@@ -332,7 +315,6 @@ Item {
                 color: Theme.m3primary
                 color2: Theme.m3tertiary
             }
-            Note { text: "Purple: read. Amber: write." }
             Section { text: "Space" }
             Meter {
                 width: parent.width
@@ -346,18 +328,13 @@ Item {
     Component {
         id: temperatureView
         Detail {
-            value: System.thermals.length ? perf.hottest.toFixed(1) + " °C" : "No sensors yet"
+            value: System.thermals.length ? perf.hottest.toFixed(1) + " °C" : "–"
             caption: System.thermals.length ? "Hottest sensor" : ""
             showGraph: System.thermals.length > 0
             values: System.thermalHistory
             maxValue: 100
             topLabel: "100 °C"
             accent: Theme.m3tertiary
-            Note {
-                visible: System.thermals.length === 0
-                text: "The mainline kernel has no thermal driver for the Exynos 9825 yet (the TMU). "
-                      + "Once it is enabled, every sensor shows up here: CPU clusters, GPU, ISP and more."
-            }
             Repeater {
                 model: System.thermals
                 delegate: Column {
@@ -397,7 +374,7 @@ Item {
         id: batteryView
         Detail {
             readonly property bool known: perf.battery !== null && perf.battery.capacity >= 0
-            value: known ? Math.round(perf.battery.capacity) + "%" : "No battery data yet"
+            value: known ? Math.round(perf.battery.capacity) + "%" : "–"
             caption: known ? perf.battery.status : ""
             showGraph: known
             values: System.batteryHistory
@@ -407,12 +384,6 @@ Item {
                 ["Status", perf.battery.status],
                 ["Power", perf.battery.power >= 0 ? perf.battery.power.toFixed(2) + " W" : "–"],
             ] : []
-            Note {
-                visible: !known
-                text: "The battery is measured by a fuel gauge in the phone's power chips, which the "
-                      + "mainline kernel does not drive yet. Charge level, charging state and power "
-                      + "draw appear here once it does."
-            }
         }
     }
 }

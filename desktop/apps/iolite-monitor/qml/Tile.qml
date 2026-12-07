@@ -6,6 +6,7 @@ import Iolite.Theme
 Rectangle {
     id: tile
     property string name
+    property string device
     property string value
     property string detail
     property color accent: Theme.m3primary
@@ -28,12 +29,26 @@ Rectangle {
         anchors.rightMargin: Theme.gap
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
-        Text {
-            text: tile.name
-            color: Theme.m3onSurface
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontTitle
-            font.weight: Font.DemiBold
+        Row {
+            width: parent.width
+            spacing: Theme.gap
+            Text {
+                id: nameText
+                text: tile.name
+                color: Theme.m3onSurface
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontTitle
+                font.weight: Font.DemiBold
+            }
+            Text {
+                width: parent.width - nameText.width - parent.spacing
+                anchors.baseline: nameText.baseline
+                elide: Text.ElideRight
+                text: tile.device
+                color: Theme.m3onSurfaceVariant
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall
+            }
         }
         Text {
             text: tile.value
