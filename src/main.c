@@ -247,8 +247,15 @@ int main(int argc, char **argv)
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_cursor_destroy(server.cursor);
 	wlr_allocator_destroy(server.allocator);
-	wlr_renderer_destroy(server.renderer);
+	/*
+	 * Mesa (26.3, panfrost through kmsro) segfaults tearing its screen down:
+	 * in wlr_renderer_destroy() -> wlr_egl_destroy(), and, if that is
+	 * skipped, in its own atexit destructor. Every stop then counted as a
+	 * crash and started the OnFailure screen. So skip the renderer and leave
+	 * with _exit(): the kernel frees the GL context, buffers and fds.
+	 */
 	wlr_backend_destroy(server.backend);
 	wl_display_destroy(server.display);
-	return 0;
+	fflush(NULL);
+	_exit(0);
 }
