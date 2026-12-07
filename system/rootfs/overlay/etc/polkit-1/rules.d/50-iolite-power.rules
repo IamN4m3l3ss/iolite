@@ -1,0 +1,14 @@
+// iolite power menu: wheel (who can sudo anyway) may restart, power off and
+// pick the restart target (recovery = the flasher) without a prompt, also
+// while ssh sessions are open.
+polkit.addRule(function(action, subject) {
+    var ids = [
+        "org.freedesktop.login1.reboot",
+        "org.freedesktop.login1.reboot-multiple-sessions",
+        "org.freedesktop.login1.power-off",
+        "org.freedesktop.login1.power-off-multiple-sessions",
+        "org.freedesktop.login1.set-reboot-parameter",
+    ];
+    if (ids.indexOf(action.id) >= 0 && subject.isInGroup("wheel"))
+        return polkit.Result.YES;
+});

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Development: copy this app's QML to the phone and run iolite-monitor as
 # alarm with it (no rebuild for QML-only changes). Extra args go to the app.
-#   ./run-phone.sh [SECONDS] [--debug-scroll]
+#   ./run-phone.sh [SECONDS] [--processes] [--detail=cpu] [--pin=PID] [--autoscroll=1]
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 SSH="$HERE/../../../dev/ssh.sh -o BatchMode=yes"

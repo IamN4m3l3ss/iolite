@@ -12,7 +12,11 @@ tar -C "$HERE" -cf - fbgrab.c wlr-screencopy-unstable-v1.xml | $SSH '
 	X=wlr-screencopy-unstable-v1
 	wayland-scanner client-header $X.xml $X-client-protocol.h
 	wayland-scanner private-code $X.xml $X-protocol.c
-	cc -O2 -Wall -DFBGRAB_WAYLAND -I. -o fbgrab fbgrab.c $X-protocol.c -lwayland-client
+	L=/usr/share/wayland-protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml
+	wayland-scanner client-header $L linux-dmabuf-v1-client-protocol.h
+	wayland-scanner private-code $L linux-dmabuf-v1-protocol.c
+	cc -O2 -Wall -DFBGRAB_WAYLAND -I. -I/usr/include/libdrm -o fbgrab fbgrab.c $X-protocol.c \
+		linux-dmabuf-v1-protocol.c -lwayland-client -lgbm
 	install -m755 fbgrab /usr/local/bin/fbgrab
 	systemctl daemon-reload
 	systemctl restart iolite-fbgrab

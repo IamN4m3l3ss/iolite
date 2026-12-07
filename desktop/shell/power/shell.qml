@@ -4,28 +4,62 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Iolite.Theme
 
-// Power menu, started by iolite-wm when the power key is held. A drawer
-// slides out of the right screen edge with big icon buttons; Restart widens
-// it into the restart targets. Tap outside: back, then close.
+// Power menu. Runs for the whole session, hidden; iolite-wm opens it when the
+// power key is held (iolite-power -> `quickshell ipc ... call power open`), so
+// it shows at once instead of after a QML start. A drawer slides out of the
+// right screen edge with big icon buttons; Restart widens it into the restart
+// targets. Tap outside: back, then close.
 ShellRoot {
     id: root
     property string level: "main"      // main | restart
     property string busy: ""           // action started: iolite-reboot <busy>
-    property bool shown: false
+    property bool mapped: false        // the window exists
+    property bool shown: false         // drives the animations
+    signal opened
 
+    function open() {
+        level = Quickshell.env("IOLITE_POWER_LEVEL") || "main"     // testing
+        busy = ""
+        quitLater.stop()
+        mapped = true
+        showNext.restart()
+    }
+    function close() {
+        shown = false
+        quitLater.restart()
+    }
     function act(what) {
         busy = what
         run.command = ["iolite-reboot", what]
         run.running = true
     }
-    function close() {
-        shown = false
-        quitLater.start()
+
+    Component.onCompleted: if (Quickshell.env("IOLITE_POWER_OPEN") === "1") open()
+
+    // iolite-wm writes "open" here when the power key is held: no process
+    // start in between (`quickshell ipc` alone takes ~190 ms on d2s)
+    SocketServer {
+        active: true
+        path: Quickshell.env("XDG_RUNTIME_DIR") + "/iolite-power.sock"
+        handler: Socket {
+            parser: SplitParser {
+                onRead: line => {
+                    if (line === "open") root.open()
+                    else if (line === "close") root.close()
+                }
+            }
+        }
     }
 
-    Timer { id: quitLater; interval: 260; onTriggered: Qt.quit() }
-    Timer { interval: 16; running: true; onTriggered: root.shown = true }
-    Component.onCompleted: if (Quickshell.env("IOLITE_POWER_LEVEL")) level = Quickshell.env("IOLITE_POWER_LEVEL")   // testing
+    IpcHandler {
+        target: "power"
+        function open(): void { root.open() }
+        function close(): void { root.close() }
+        function toggle(): void { root.mapped && root.shown ? root.close() : root.open() }
+    }
+
+    Timer { id: showNext; interval: 1; onTriggered: { root.shown = true; root.opened() } }
+    Timer { id: quitLater; interval: 170; onTriggered: root.mapped = false }
 
     Process {
         id: run
@@ -34,12 +68,13 @@ ShellRoot {
 
     PanelWindow {
         id: win
+        visible: root.mapped
         anchors { top: true; bottom: true; left: true; right: true }
         exclusionMode: ExclusionMode.Ignore
         color: "transparent"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.namespace: "iolite-power"
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+        WlrLayershell.keyboardFocus: root.mapped ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
         Component.onCompleted: Theme.load()
 
@@ -48,12 +83,12 @@ ShellRoot {
             anchors.fill: parent
             color: "black"
             opacity: !root.shown ? 0 : root.busy !== "" ? 0.85 : 0.6
-            Behavior on opacity { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
+            Behavior on opacity { NumberAnimation { duration: root.shown ? 200 : 150; easing.type: Easing.OutCubic } }
         }
         Rectangle {
             anchors.fill: parent
             opacity: root.shown ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 420 } }
+            Behavior on opacity { NumberAnimation { duration: root.shown ? 260 : 150 } }
             gradient: Gradient {
                 orientation: Gradient.Horizontal
                 GradientStop { position: 0.35; color: "transparent" }
@@ -79,15 +114,21 @@ ShellRoot {
             readonly property int contentW: root.level === "main" ? 76 : 250
             width: 20 + contentW + edgeInset + radiusOut
             height: content.height + 40
-            x: root.shown ? parent.width - width + radiusOut : parent.width + 40
+            x: root.shown ? parent.width - width + radiusOut : parent.width + 20
             y: Math.round(parent.height * 0.56 - height / 2)
             radius: radiusOut
             color: Theme.m3surfaceContainer
             border.width: 1
             border.color: Theme.alpha(Theme.m3outlineVariant, 0.6)
-            Behavior on x { NumberAnimation { duration: 460; easing.type: Easing.OutBack; easing.overshoot: 1.1 } }
-            Behavior on width { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
-            Behavior on height { NumberAnimation { duration: 420; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
+            Behavior on x {
+                NumberAnimation {
+                    duration: root.shown ? 300 : 160
+                    easing.type: root.shown ? Easing.OutBack : Easing.InCubic
+                    easing.overshoot: 0.9
+                }
+            }
+            Behavior on width { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 0.7 } }
+            Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 0.7 } }
 
             MouseArea { anchors.fill: parent }      // taps on the drawer don't close it
 
@@ -111,7 +152,7 @@ ShellRoot {
                         IconButton {
                             icon: row.modelData[1]
                             size: root.level === "main" ? 76 : 64
-                            delay: row.index * 55
+                            delay: row.index * 35
                             danger: row.action === "off"
                             active: root.busy === row.action || (row.action === "restart" && root.level !== "main")
                             spinning: root.busy === row.action
@@ -128,7 +169,7 @@ ShellRoot {
                             font.weight: Font.DemiBold
                             opacity: 0
                             Component.onCompleted: fadeIn.start()
-                            NumberAnimation on opacity { id: fadeIn; running: false; to: 1; duration: 260; easing.type: Easing.OutCubic }
+                            NumberAnimation on opacity { id: fadeIn; running: false; to: 1; duration: 180; easing.type: Easing.OutCubic }
                             MouseArea {
                                 anchors.fill: parent
                                 anchors.margins: -10
@@ -142,8 +183,8 @@ ShellRoot {
         }
     }
 
-    // Rounded square that morphs rounder when pressed or chosen, pops in with
-    // a short delay so a column of them cascades.
+    // Rounded square that morphs rounder when pressed or chosen; pops in when
+    // created and each time the menu opens, a column of them cascades.
     component IconButton: Item {
         id: b
         property string icon
@@ -157,16 +198,17 @@ ShellRoot {
 
         width: size
         height: size
-        scale: 0.3
+        scale: 0.4
         opacity: 0
-        Component.onCompleted: enter.start()
+        Component.onCompleted: enter.restart()
+        Connections { target: root; function onOpened() { b.scale = 0.4; b.opacity = 0; enter.restart() } }
 
         SequentialAnimation {
             id: enter
-            PauseAnimation { duration: 140 + b.delay }
+            PauseAnimation { duration: 40 + b.delay }
             ParallelAnimation {
-                NumberAnimation { target: b; property: "scale"; to: 1; duration: 480; easing.type: Easing.OutBack; easing.overshoot: 2.2 }
-                NumberAnimation { target: b; property: "opacity"; to: 1; duration: 200 }
+                NumberAnimation { target: b; property: "scale"; to: 1; duration: 280; easing.type: Easing.OutBack; easing.overshoot: 1.8 }
+                NumberAnimation { target: b; property: "opacity"; to: 1; duration: 140 }
             }
         }
 
@@ -179,10 +221,10 @@ ShellRoot {
                  : b.danger ? Theme.m3errorContainer
                  : Theme.m3surfaceContainerHighest
             opacity: b.dimmed ? 0.4 : 1
-            Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutBack; easing.overshoot: 3 } }
-            Behavior on radius { NumberAnimation { duration: 320; easing.type: Easing.OutBack; easing.overshoot: 1.6 } }
-            Behavior on color { ColorAnimation { duration: 220 } }
-            Behavior on opacity { NumberAnimation { duration: 220 } }
+            Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutBack; easing.overshoot: 3 } }
+            Behavior on radius { NumberAnimation { duration: 220; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+            Behavior on color { ColorAnimation { duration: 150 } }
+            Behavior on opacity { NumberAnimation { duration: 150 } }
         }
         MaterialIcon {
             anchors.centerIn: parent

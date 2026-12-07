@@ -1,3 +1,5 @@
+#include <QScopeGuard>
+#include <QElapsedTimer>
 #include "sysmon.h"
 
 #include <QDateTime>
@@ -32,8 +34,7 @@ static double readNumber(const QString &path, bool *ok = nullptr)
     return good ? v : 0;
 }
 
-SystemMonitor::SystemMonitor(QObject *parent)
-    : QObject(parent)
+void SysSampler::init()
 {
     readCpuTopology();
 
@@ -49,13 +50,61 @@ SystemMonitor::SystemMonitor(QObject *parent)
         m_gpuName = driver.isEmpty() ? model : model + " · " + driver;
     }
 
-    m_timer.setInterval(1000);
-    connect(&m_timer, &QTimer::timeout, this, &SystemMonitor::sample);
-    m_timer.start();
     sample();
 }
 
-void SystemMonitor::push(QVector<double> &h, double v)
+void SysSampler::start(QObject *sink, std::function<void(SysState)> deliver)
+{
+    m_timer = new QTimer(this);
+    m_timer->setInterval(1000);
+    connect(m_timer, &QTimer::timeout, this, [this, sink, deliver] {
+        sample();
+        const SysState snap = *this;
+        QMetaObject::invokeMethod(sink, [deliver, snap] { deliver(snap); }, Qt::QueuedConnection);
+    });
+    m_timer->start();
+}
+
+SystemMonitor::SystemMonitor(QObject *parent)
+    : QObject(parent), m_sampler(new SysSampler)
+{
+    m_sampler->init();
+    static_cast<SysState &>(*this) = *m_sampler;
+    m_sampler->moveToThread(&m_thread);
+    connect(&m_thread, &QThread::finished, m_sampler, &QObject::deleteLater);
+    m_thread.setObjectName("sysmon");
+    m_thread.start(QThread::LowPriority);
+    QMetaObject::invokeMethod(m_sampler, [this, s = m_sampler] {
+        s->start(this, [this](SysState st) {
+            QElapsedTimer took;
+            took.start();
+            static_cast<SysState &>(*this) = st;
+            emit countsChanged();
+            if (m_live)
+                emit updated();
+            if (qEnvironmentVariableIsSet("IOLITE_MONITOR_TIMING"))
+                qInfo("system: apply %lld us", took.nsecsElapsed() / 1000);
+        });
+    });
+}
+
+void SystemMonitor::setLive(bool on)
+{
+    if (on == m_live)
+        return;
+    m_live = on;
+    if (on)
+        emit updated();     // catch up on what was sampled meanwhile
+    emit liveChanged();
+}
+
+SystemMonitor::~SystemMonitor()
+{
+    m_thread.quit();
+    m_thread.wait();
+}
+
+void SysState::push(QVector<double> &h, double v)
 {
     h.append(v);
     while (h.size() > kHistory)
@@ -66,11 +115,11 @@ QVariantList SystemMonitor::coreHistory() const
 {
     QVariantList l;
     for (const Cpu &c : m_cpus)
-        l.append(QVariant(toList(c.hist)));
+        l.append(QVariant::fromValue(c.hist));
     return l;
 }
 
-QVariantList SystemMonitor::toList(const QVector<double> &h)
+QVariantList SysState::toList(const QVector<double> &h)
 {
     QVariantList l;
     l.reserve(h.size());
@@ -79,7 +128,7 @@ QVariantList SystemMonitor::toList(const QVector<double> &h)
     return l;
 }
 
-void SystemMonitor::readCpuTopology()
+void SysSampler::readCpuTopology()
 {
     // "CPU implementer"/"CPU part" per processor -> core name
     static const QHash<QString, QString> names = {
@@ -117,8 +166,14 @@ void SystemMonitor::readCpuTopology()
         m_cpus.resize(sysconf(_SC_NPROCESSORS_CONF));
 }
 
-void SystemMonitor::sample()
+void SysSampler::sample()
 {
+    QElapsedTimer took;
+    took.start();
+    const auto timing = qScopeGuard([&] {
+        if (qEnvironmentVariableIsSet("IOLITE_MONITOR_TIMING"))
+            qInfo("system: sample %lld us", took.nsecsElapsed() / 1000);
+    });
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const double dt = m_lastMs ? (now - m_lastMs) / 1000.0 : 0;
     m_lastMs = now;
@@ -128,10 +183,9 @@ void SystemMonitor::sample()
     sampleGpu(dt);
     sampleIo(dt);
     sampleSensors();
-    emit updated();
 }
 
-void SystemMonitor::sampleCpu(double dt)
+void SysSampler::sampleCpu(double dt)
 {
     const QStringList lines = QString::fromUtf8(readAll("/proc/stat")).split('\n');
     for (const QString &l : lines) {
@@ -214,7 +268,7 @@ void SystemMonitor::sampleCpu(double dt)
     m_procs = procs;
 }
 
-void SystemMonitor::sampleMemory()
+void SysSampler::sampleMemory()
 {
     QHash<QString, double> kb;
     const QStringList lines = QString::fromUtf8(readAll("/proc/meminfo")).split('\n');
@@ -234,7 +288,7 @@ void SystemMonitor::sampleMemory()
 
 // GPU memory and (with panfrost profiling on) busy time, from the fdinfo of
 // every DRM client we may read: our own processes, or all when run as root.
-void SystemMonitor::sampleGpu(double dt)
+void SysSampler::sampleGpu(double dt)
 {
     if (m_gpuDev.isEmpty())
         return;
@@ -308,7 +362,7 @@ void SystemMonitor::sampleGpu(double dt)
     }
 }
 
-void SystemMonitor::sampleIo(double dt)
+void SysSampler::sampleIo(double dt)
 {
     // network: the interface that has moved the most data (usb0 today, wlan later)
     QString best;
@@ -377,7 +431,7 @@ void SystemMonitor::sampleIo(double dt)
     }
 }
 
-void SystemMonitor::sampleSensors()
+void SysSampler::sampleSensors()
 {
     m_batteries.clear();
     const QString ps = "/sys/class/power_supply/";

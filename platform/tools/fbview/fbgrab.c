@@ -7,6 +7,8 @@
  * Sources, best first, re-chosen while streaming:
  *  1. wlr-screencopy from the running compositor (only when built with
  *     -DFBGRAB_WAYLAND, i.e. the native build on the phone, see build-phone.sh;
+ *     into a linear dmabuf when the compositor offers one: a GPU blit, where a
+ *     wl_shm copy is a glReadPixels that stalls the compositor ~100 ms a frame;
  *     the scanout buffers of the exynos9825-decon driver are ordinary RAM
  *     that /dev/mem may not map under STRICT_DEVMEM)
  *  2. /dev/fb0 when it is exynos9825-decon's fbdev (fbcon, no compositor)
@@ -142,7 +144,13 @@ static void fbsrc_grab(uint32_t *cur, int s, uint8_t *tmp)
 
 #ifdef FBGRAB_WAYLAND
 #include <wayland-client.h>
+#include <gbm.h>
+#include <drm_fourcc.h>
+#include <linux/dma-buf.h>
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
+#include "linux-dmabuf-v1-client-protocol.h"
+
+static int dma_disabled;	/* the dmabuf path failed once: shm from then on */
 
 static struct {
 	struct wl_display *dpy;
@@ -158,7 +166,25 @@ static struct {
 	int state;		/* 0 idle, 1 waiting, 2 ready, -1 failed */
 	double next_try;
 	uint32_t mgr_version;
-} wl;
+
+	/* what the compositor offered for the current frame */
+	uint32_t shm_fmt, shm_w, shm_h, shm_stride, dma_fmt, dma_w, dma_h;
+	int shm_offered, dma_offered;
+
+	/* dmabuf target: a linear gbm buffer, mapped for reading */
+	struct zwp_linux_dmabuf_v1 *dmabuf;
+	int gbm_fd;
+	struct gbm_device *gbm;
+	struct gbm_bo *bo;
+	struct wl_buffer *dbuf;
+	int bo_fd;
+	uint8_t *dmap;
+	size_t dsize;
+	uint32_t dfmt, dstride, doff;
+
+	int using_dma, swap;		/* the frame in flight */
+	uint8_t row[W * 4];		/* one row copied out of uncached dmabuf memory */
+} wl = { .gbm_fd = -1, .bo_fd = -1 };
 
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver)
 {
@@ -168,9 +194,57 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 		wl.output = wl_registry_bind(r, name, &wl_output_interface, 1);
 	else if (!strcmp(iface, zwlr_screencopy_manager_v1_interface.name)) {
 		/* v2: copy_with_damage, so a static screen costs the compositor nothing */
-		wl.mgr_version = ver < 2 ? ver : 2;
+		wl.mgr_version = ver < 3 ? ver : 3;
 		wl.mgr = wl_registry_bind(r, name, &zwlr_screencopy_manager_v1_interface, wl.mgr_version);
+	} else if (!strcmp(iface, zwp_linux_dmabuf_v1_interface.name) && ver >= 3)
+		wl.dmabuf = wl_registry_bind(r, name, &zwp_linux_dmabuf_v1_interface, 3);
+}
+
+static void dma_free(void)
+{
+	if (wl.dbuf) wl_buffer_destroy(wl.dbuf);
+	if (wl.dmap) munmap(wl.dmap, wl.dsize);
+	if (wl.bo_fd >= 0) close(wl.bo_fd);
+	if (wl.bo) gbm_bo_destroy(wl.bo);
+	wl.dbuf = NULL, wl.dmap = NULL, wl.bo = NULL, wl.bo_fd = -1;
+}
+
+static void dma_off(const char *why)
+{
+	if (!dma_disabled) fprintf(stderr, "fbgrab: dmabuf capture off (%s), using shm\n", why);
+	dma_disabled = 1;
+	dma_free();
+}
+
+/* A linear buffer the compositor can render into; 1 when ready. */
+static int dma_setup(uint32_t fmt)
+{
+	if (dma_disabled || !wl.dmabuf) return 0;
+	if (fmt != DRM_FORMAT_XRGB8888 && fmt != DRM_FORMAT_ARGB8888 &&
+	    fmt != DRM_FORMAT_XBGR8888 && fmt != DRM_FORMAT_ABGR8888) return 0;
+	if (!wl.gbm) {
+		wl.gbm_fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+		if (wl.gbm_fd < 0 || !(wl.gbm = gbm_create_device(wl.gbm_fd))) { dma_off("no gbm device"); return 0; }
 	}
+	if (wl.dbuf && wl.dfmt == fmt) return 1;
+	dma_free();
+	wl.bo = gbm_bo_create(wl.gbm, W, H, fmt, GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING);
+	if (!wl.bo) { dma_off("gbm_bo_create"); return 0; }
+	wl.bo_fd = gbm_bo_get_fd(wl.bo);
+	wl.dstride = gbm_bo_get_stride(wl.bo);
+	uint32_t off = gbm_bo_get_offset(wl.bo, 0);
+	wl.dsize = (size_t)off + (size_t)wl.dstride * H;
+	wl.dmap = mmap(NULL, wl.dsize, PROT_READ, MAP_SHARED, wl.bo_fd, 0);
+	if (wl.bo_fd < 0 || wl.dmap == MAP_FAILED) { wl.dmap = NULL; dma_off("mmap"); return 0; }
+	struct zwp_linux_buffer_params_v1 *pr = zwp_linux_dmabuf_v1_create_params(wl.dmabuf);
+	zwp_linux_buffer_params_v1_add(pr, wl.bo_fd, 0, off, wl.dstride,
+				       DRM_FORMAT_MOD_LINEAR >> 32, DRM_FORMAT_MOD_LINEAR & 0xffffffff);
+	wl.dbuf = zwp_linux_buffer_params_v1_create_immed(pr, W, H, fmt, 0);
+	zwp_linux_buffer_params_v1_destroy(pr);
+	wl.dfmt = fmt;
+	wl.doff = off;
+	fprintf(stderr, "fbgrab: capturing into a dmabuf (%.4s, stride %u)\n", (char *)&fmt, wl.dstride);
+	return 1;
 }
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {}
 static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
@@ -178,11 +252,17 @@ static const struct wl_registry_listener reg_listener = { reg_global, reg_remove
 static void wl_drop(void)
 {
 	if (!wl.dpy) return;
+	if (wl.using_dma) dma_off("lost the compositor during a dmabuf copy");
+	dma_free();
+	if (wl.dmabuf) zwp_linux_dmabuf_v1_destroy(wl.dmabuf);
+	if (wl.gbm) gbm_device_destroy(wl.gbm);
+	if (wl.gbm_fd >= 0) close(wl.gbm_fd);
 	if (wl.frame) zwlr_screencopy_frame_v1_destroy(wl.frame);
 	if (wl.buf) wl_buffer_destroy(wl.buf);
 	if (wl.data) munmap(wl.data, wl.size);
 	wl_display_disconnect(wl.dpy);
 	memset(&wl, 0, sizeof(wl));
+	wl.gbm_fd = wl.bo_fd = -1;
 	wl.next_try = now() + 2;
 	fprintf(stderr, "fbgrab: compositor gone, back to the framebuffer\n");
 }
@@ -203,39 +283,68 @@ static int wl_up(void)
 	return 1;
 }
 
-static void fr_buffer(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t fmt, uint32_t w, uint32_t h, uint32_t st)
+static int copy_shm(struct zwlr_screencopy_frame_v1 *f)
 {
+	uint32_t fmt = wl.shm_fmt, w = wl.shm_w, h = wl.shm_h, st = wl.shm_stride;
 	if (w != W || h != H || st < W * 4 ||
 	    (fmt != WL_SHM_FORMAT_XRGB8888 && fmt != WL_SHM_FORMAT_ARGB8888 &&
-	     fmt != WL_SHM_FORMAT_XBGR8888 && fmt != WL_SHM_FORMAT_ABGR8888)) {
-		wl.state = -1;
-		return;
-	}
+	     fmt != WL_SHM_FORMAT_XBGR8888 && fmt != WL_SHM_FORMAT_ABGR8888))
+		return -1;
 	if (!wl.buf || wl.format != fmt || wl.stride != st) {
 		if (wl.buf) { wl_buffer_destroy(wl.buf); munmap(wl.data, wl.size); wl.buf = NULL; }
 		size_t size = (size_t)st * h;
 		int fd = memfd_create("fbgrab", MFD_CLOEXEC);
-		if (fd < 0 || ftruncate(fd, size)) { if (fd >= 0) close(fd); wl.state = -1; return; }
+		if (fd < 0 || ftruncate(fd, size)) { if (fd >= 0) close(fd); return -1; }
 		wl.data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-		if (wl.data == MAP_FAILED) { wl.data = NULL; close(fd); wl.state = -1; return; }
+		if (wl.data == MAP_FAILED) { wl.data = NULL; close(fd); return -1; }
 		struct wl_shm_pool *pool = wl_shm_create_pool(wl.shm, fd, size);
 		wl.buf = wl_shm_pool_create_buffer(pool, 0, w, h, st, fmt);
 		wl_shm_pool_destroy(pool);
 		close(fd);
 		wl.size = size, wl.format = fmt, wl.w = w, wl.h = h, wl.stride = st;
 	}
+	wl.using_dma = 0;
+	wl.swap = fmt == WL_SHM_FORMAT_XBGR8888 || fmt == WL_SHM_FORMAT_ABGR8888;
 	if (wl.mgr_version >= 2)
 		zwlr_screencopy_frame_v1_copy_with_damage(f, wl.buf);
 	else
 		zwlr_screencopy_frame_v1_copy(f, wl.buf);
+	return 0;
+}
+
+/* All buffer offers are in: dmabuf when possible, else shm. */
+static void fr_buffer_done(void *d, struct zwlr_screencopy_frame_v1 *f)
+{
+	if (wl.dma_offered && wl.dma_w == W && wl.dma_h == H && dma_setup(wl.dma_fmt)) {
+		wl.using_dma = 1;
+		wl.swap = wl.dma_fmt == DRM_FORMAT_XBGR8888 || wl.dma_fmt == DRM_FORMAT_ABGR8888;
+		zwlr_screencopy_frame_v1_copy_with_damage(f, wl.dbuf);
+		return;
+	}
+	if (!wl.shm_offered || copy_shm(f)) wl.state = -1;
+}
+
+static void fr_buffer(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t fmt, uint32_t w, uint32_t h, uint32_t st)
+{
+	wl.shm_fmt = fmt, wl.shm_w = w, wl.shm_h = h, wl.shm_stride = st, wl.shm_offered = 1;
+	if (wl.mgr_version < 3 && copy_shm(f))	/* no buffer_done before v3 */
+		wl.state = -1;
+}
+static void fr_dmabuf(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t fmt, uint32_t w, uint32_t h)
+{
+	wl.dma_fmt = fmt, wl.dma_w = w, wl.dma_h = h, wl.dma_offered = 1;
 }
 static void fr_flags(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t flags) { wl.flags = flags; }
 static void fr_ready(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t a, uint32_t b, uint32_t c) { wl.state = 2; }
-static void fr_failed(void *d, struct zwlr_screencopy_frame_v1 *f) { wl.state = -1; }
+static void fr_failed(void *d, struct zwlr_screencopy_frame_v1 *f)
+{
+	if (wl.using_dma) dma_off("copy failed");
+	wl.state = -1;
+}
 static void fr_damage(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {}
 static const struct zwlr_screencopy_frame_v1_listener fr_listener = {
 	.buffer = fr_buffer, .flags = fr_flags, .ready = fr_ready, .failed = fr_failed,
-	.damage = fr_damage,
+	.damage = fr_damage, .linux_dmabuf = fr_dmabuf, .buffer_done = fr_buffer_done,
 };
 
 /* 1: cur holds a new frame; 0: none within timeout; -1: lost the compositor */
@@ -245,6 +354,7 @@ static int wl_grab(uint32_t *cur, int s, double timeout)
 		wl.frame = zwlr_screencopy_manager_v1_capture_output(wl.mgr, 0, wl.output);
 		zwlr_screencopy_frame_v1_add_listener(wl.frame, &fr_listener, NULL);
 		wl.state = 1;
+		wl.shm_offered = wl.dma_offered = wl.using_dma = 0;
 	}
 	double end = now() + timeout;
 	while (wl.state == 1) {
@@ -258,14 +368,31 @@ static int wl_grab(uint32_t *cur, int s, double timeout)
 	}
 	zwlr_screencopy_frame_v1_destroy(wl.frame);
 	wl.frame = NULL;
-	if (wl.state < 0) goto lost;
-	int ow = W / s, oh = H / s;
-	int swap = wl.format == WL_SHM_FORMAT_XBGR8888 || wl.format == WL_SHM_FORMAT_ABGR8888;
-	int inv = wl.flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT;
-	for (int y = 0; y < oh; y++) {
-		int sy = inv ? H - 1 - y * s : y * s;
-		scale_row(cur + (size_t)y * ow, (const uint32_t *)(wl.data + (size_t)sy * wl.stride), s, ow, swap);
+	if (wl.state < 0) {
+		if (wl.using_dma || dma_disabled) { wl.state = 0; wl.using_dma = 0; return 0; }	/* retry with shm */
+		goto lost;
 	}
+	int ow = W / s, oh = H / s;
+	int inv = wl.flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT;
+	if (wl.using_dma) {
+		/* waits for the compositor's blit (implicit fence), then reads the
+		 * rows we need: the mapping is uncached, so copy each row out whole */
+		struct dma_buf_sync sync = { DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ };
+		ioctl(wl.bo_fd, DMA_BUF_IOCTL_SYNC, &sync);
+		for (int y = 0; y < oh; y++) {
+			int sy = inv ? H - 1 - y * s : y * s;
+			memcpy(wl.row, wl.dmap + wl.doff + (size_t)sy * wl.dstride, W * 4);
+			scale_row(cur + (size_t)y * ow, (const uint32_t *)wl.row, s, ow, wl.swap);
+		}
+		sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+		ioctl(wl.bo_fd, DMA_BUF_IOCTL_SYNC, &sync);
+	} else {
+		for (int y = 0; y < oh; y++) {
+			int sy = inv ? H - 1 - y * s : y * s;
+			scale_row(cur + (size_t)y * ow, (const uint32_t *)(wl.data + (size_t)sy * wl.stride), s, ow, wl.swap);
+		}
+	}
+	wl.using_dma = 0;
 	wl.state = 0;
 	return 1;
 lost:

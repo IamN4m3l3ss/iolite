@@ -29,26 +29,57 @@ static unsigned long long cpuTotalJiffies()
     return t;
 }
 
-ProcessModel::ProcessModel(QObject *parent)
-    : QAbstractListModel(parent)
+ProcScanner::ProcScanner()
 {
     m_pageSize = sysconf(_SC_PAGESIZE);
     m_hz = sysconf(_SC_CLK_TCK);
     m_uid = getuid();
-    m_timer.setInterval(1500);
-    connect(&m_timer, &QTimer::timeout, this, &ProcessModel::refresh);
+}
+
+// In the worker thread. Each timed scan goes to deliver() on sink's thread.
+void ProcScanner::setRunning(bool on, QObject *sink, std::function<void(QVector<Proc>)> deliver)
+{
+    if (!m_timer) {
+        m_timer = new QTimer(this);
+        m_timer->setInterval(1500);
+    }
+    m_timer->disconnect();
+    if (!on) {
+        m_timer->stop();
+        return;
+    }
+    connect(m_timer, &QTimer::timeout, this, [this, sink, deliver] {
+        QVector<Proc> snap = scan();
+        QMetaObject::invokeMethod(sink, [deliver, snap] { deliver(snap); }, Qt::QueuedConnection);
+    });
+    m_timer->start();
+}
+
+ProcessModel::ProcessModel(QObject *parent)
+    : QAbstractListModel(parent), m_scanner(new ProcScanner)
+{
+    m_scanner->moveToThread(&m_thread);
+    connect(&m_thread, &QThread::finished, m_scanner, &QObject::deleteLater);
+    m_thread.setObjectName("procscan");
+    m_thread.start(QThread::LowPriority);
+}
+
+ProcessModel::~ProcessModel()
+{
+    m_thread.quit();
+    m_thread.wait();
 }
 
 void ProcessModel::setActive(bool on)
 {
-    if (on == active())
+    if (on == m_active)
         return;
-    if (on) {
+    m_active = on;
+    if (on)
         refresh();
-        m_timer.start();
-    } else {
-        m_timer.stop();
-    }
+    QMetaObject::invokeMethod(m_scanner, [this, on, s = m_scanner] {
+        s->setRunning(on, this, [this](QVector<Proc> snap) { if (m_active) apply(snap); });
+    });
     emit activeChanged();
 }
 
@@ -91,7 +122,7 @@ QVariant ProcessModel::data(const QModelIndex &index, int role) const
     return {};
 }
 
-QString ProcessModel::userName(uint uid)
+QString ProcScanner::userName(uint uid)
 {
     auto it = m_users.constFind(uid);
     if (it != m_users.constEnd())
@@ -118,7 +149,7 @@ static QString stateName(QChar s)
 }
 
 // Fills p from /proc/<pid>; false if the process is gone.
-bool ProcessModel::readProc(int pid, Proc &p)
+bool ProcScanner::readProc(int pid, Proc &p)
 {
     const QString dir = "/proc/" + QString::number(pid);
     const QByteArray stat = readAll(dir + "/stat");
@@ -227,8 +258,10 @@ QVariantMap ProcessModel::get(int pid) const
     return m;
 }
 
-void ProcessModel::refresh()
+QVector<Proc> ProcScanner::scan()
 {
+    QElapsedTimer took;
+    took.start();
     const unsigned long long total = cpuTotalJiffies();
     m_dTotal = m_lastTotal && total > m_lastTotal ? total - m_lastTotal : 0;
     m_lastTotal = total;
@@ -240,42 +273,72 @@ void ProcessModel::refresh()
     m_dNs = m_lastNs ? nowNs - m_lastNs : 0;
     m_lastNs = nowNs;
 
-    QHash<int, bool> alive;
-    QVector<Proc> fresh;
+    QVector<Proc> out;
+    QHash<int, Proc> next;
     for (const QString &e : QDir("/proc").entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         bool num = false;
         const int pid = e.toInt(&num);
         if (!num)
             continue;
-        auto it = m_index.constFind(pid);
-        if (it != m_index.constEnd()) {
-            Proc &p = m_rows[*it];
-            const Proc before = p;
-            if (readProc(pid, p)) {
-                alive[pid] = true;
-                // only rows that look different: each change re-sorts and repaints
-                if (qRound(before.cpu * 1000) != qRound(p.cpu * 1000) || before.mem != p.mem
-                    || before.state != p.state || before.threads != p.threads || before.gpuMem != p.gpuMem
-                    || qRound(before.gpu * 1000) != qRound(p.gpu * 1000)) {
-                    const QModelIndex i = index(*it);
-                    emit dataChanged(i, i);     // all roles: the proxy re-sorts
-                }
-            }
-        } else {
-            Proc p;
-            if (readProc(pid, p)) {
-                alive[pid] = true;
-                fresh.append(p);
-            }
+        Proc p = m_prev.value(pid);
+        if (readProc(pid, p)) {
+            next.insert(pid, p);
+            out.append(p);
         }
     }
+    m_prev = next;
+    if (qEnvironmentVariableIsSet("IOLITE_MONITOR_TIMING"))
+        qInfo("processes: scan %lld us, %lld rows", took.nsecsElapsed() / 1000, (long long)out.size());
+    return out;
+}
+
+void ProcessModel::refresh()
+{
+    QVector<Proc> snap;
+    QMetaObject::invokeMethod(m_scanner, [&snap, s = m_scanner] { snap = s->scan(); }, Qt::BlockingQueuedConnection);
+    apply(snap);
+}
+
+// Brings the rows in line with a scan: rows keep their place, so the view
+// keeps its scroll position; one dataChanged for all changed rows, since
+// each one makes the sorting proxy re-sort and the list re-lay out.
+void ProcessModel::apply(const QVector<Proc> &snap)
+{
+    QElapsedTimer took;
+    took.start();
+    QHash<int, bool> alive;
+    QVector<Proc> fresh;
+    int first = -1, last = -1;
+    for (const Proc &p : snap) {
+        alive.insert(p.pid, true);
+        auto it = m_index.constFind(p.pid);
+        if (it == m_index.constEnd()) {
+            fresh.append(p);
+            continue;
+        }
+        Proc &old = m_rows[*it];
+        const bool differs = qRound(old.cpu * 1000) != qRound(p.cpu * 1000) || old.mem != p.mem
+            || old.state != p.state || old.threads != p.threads || old.gpuMem != p.gpuMem
+            || qRound(old.gpu * 1000) != qRound(p.gpu * 1000);
+        old = p;
+        if (differs) {
+            first = first < 0 ? *it : qMin(first, *it);
+            last = qMax(last, *it);
+        }
+    }
+    if (first >= 0)
+        emit dataChanged(index(first), index(last));
     // remove the dead, from the end so row numbers stay valid
     for (int r = m_rows.size() - 1; r >= 0; r--) {
         if (alive.contains(m_rows[r].pid))
             continue;
-        beginRemoveRows({}, r, r);
-        m_rows.removeAt(r);
+        int from = r;
+        while (from > 0 && !alive.contains(m_rows[from - 1].pid))
+            from--;
+        beginRemoveRows({}, from, r);
+        m_rows.remove(from, r - from + 1);
         endRemoveRows();
+        r = from;
     }
     if (!fresh.isEmpty()) {
         beginInsertRows({}, m_rows.size(), m_rows.size() + fresh.size() - 1);
@@ -286,6 +349,8 @@ void ProcessModel::refresh()
     for (int r = 0; r < m_rows.size(); r++)
         m_index.insert(m_rows[r].pid, r);
     emit refreshed();
+    if (qEnvironmentVariableIsSet("IOLITE_MONITOR_TIMING"))
+        qInfo("processes: apply %lld us", took.nsecsElapsed() / 1000);
 }
 
 QString ProcessModel::stop(int pid, bool force)

@@ -1,7 +1,15 @@
 #!/bin/sh
-# Power menu (Quickshell config next to this script once installed:
-# /usr/local/share/iolite/shell/power). Only one at a time.
-pgrep -f 'quickshell -p /usr/local/share/iolite/shell/power' >/dev/null && exit 0
+# Power menu (Quickshell config in /usr/local/share/iolite/shell/power).
+#   iolite-power --daemon   start it hidden; iolite-wm does at session start
+#   iolite-power            open it (iolite-wm: power key held); starts it,
+#                           already open, when it isn't running
+P=/usr/local/share/iolite/shell/power
 export QML_XHR_ALLOW_FILE_READ=1
 export QML_IMPORT_PATH=/usr/local/share/iolite/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}
-exec quickshell -p /usr/local/share/iolite/shell/power
+running() { pgrep -u "$(id -u)" -f "quickshell -p $P\$" >/dev/null; }
+if [ "$1" = --daemon ]; then
+	running && exit 0
+	exec quickshell -p "$P"
+fi
+running && quickshell ipc -p "$P" call power open && exit 0
+IOLITE_POWER_OPEN=1 exec quickshell -p "$P"

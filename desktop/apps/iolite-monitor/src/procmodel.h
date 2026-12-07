@@ -7,9 +7,49 @@
 #include <QHash>
 #include <QSortFilterProxyModel>
 #include <QStringList>
+#include <QThread>
 #include <QTimer>
+#include <functional>
 #include <QVariantMap>
 #include <QVector>
+
+struct Proc {
+    int pid = 0;
+    QString name, user, command, state;
+    bool kernel = false, mine = false, seen = false;
+    unsigned long long ticks = 0;
+    double cpu = 0, mem = 0, start = 0, gpuMem = 0;   // start: seconds after boot
+    double gpu = 0;                 // 0..1 of the GPU (needs panfrost profiling)
+    unsigned long long fragNs = 0, vtNs = 0;  // GPU job time so far, per engine
+    int threads = 0;
+    QStringList drmFdinfo;          // /proc/<pid>/fdinfo/<fd> of its DRM fds
+};
+
+// Reads /proc on the model's worker thread: a full scan takes 15-40 ms on
+// d2s, too long for the UI thread (it drops frames while scrolling).
+class ProcScanner : public QObject
+{
+    Q_OBJECT
+public:
+    ProcScanner();
+    QVector<Proc> scan();           // every process, rates since the last scan
+    void setRunning(bool on, QObject *sink, std::function<void(QVector<Proc>)> deliver);
+
+private:
+    bool readProc(int pid, Proc &p);
+    QString userName(uint uid);
+
+    QHash<int, Proc> m_prev;
+    QHash<uint, QString> m_users;
+    int m_round = 0;                    // scans so far: rescan DRM fds every 4th
+    QTimer *m_timer = nullptr;
+    unsigned long long m_lastTotal = 0;  // all CPUs' jiffies at the last scan
+    unsigned long long m_dTotal = 0;
+    qint64 m_lastNs = 0, m_dNs = 0;      // wall clock between scans
+    long m_pageSize = 4096;
+    long m_hz = 100;
+    uint m_uid = 0;
+};
 
 class ProcessModel : public QAbstractListModel
 {
@@ -23,16 +63,18 @@ public:
     };
 
     explicit ProcessModel(QObject *parent = nullptr);
+    ~ProcessModel() override;
 
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    bool active() const { return m_timer.isActive(); }
+    bool active() const { return m_active; }
     void setActive(bool on);
 
     // "" on success, else a sentence for the user
     Q_INVOKABLE QString stop(int pid, bool force);
+    // scan now and wait for it (the timer's scans don't block)
     Q_INVOKABLE void refresh();
     // one process as {pid, name, ...} (same keys as the roles), {} if gone
     Q_INVOKABLE QVariantMap get(int pid) const;
@@ -42,31 +84,13 @@ signals:
     void refreshed();
 
 private:
-    struct Proc {
-        int pid = 0;
-        QString name, user, command, state;
-        bool kernel = false, mine = false, seen = false;
-        unsigned long long ticks = 0;
-        double cpu = 0, mem = 0, start = 0, gpuMem = 0;   // start: seconds after boot
-        double gpu = 0;                 // 0..1 of the GPU (needs panfrost profiling)
-        unsigned long long fragNs = 0, vtNs = 0;  // GPU job time so far, per engine
-        int threads = 0;
-        QStringList drmFdinfo;          // /proc/<pid>/fdinfo/<fd> of its DRM fds
-    };
-    bool readProc(int pid, Proc &p);
-    QString userName(uint uid);
+    void apply(const QVector<Proc> &snap);
 
     QVector<Proc> m_rows;
     QHash<int, int> m_index;            // pid -> row
-    QHash<uint, QString> m_users;
-    int m_round = 0;                    // refreshes so far: rescan DRM fds every 4th
-    QTimer m_timer;
-    unsigned long long m_lastTotal = 0;  // all CPUs' jiffies at the last refresh
-    unsigned long long m_dTotal = 0;
-    qint64 m_lastNs = 0, m_dNs = 0;      // wall clock between refreshes
-    long m_pageSize = 4096;
-    long m_hz = 100;
-    uint m_uid = 0;
+    bool m_active = false;
+    QThread m_thread;
+    ProcScanner *m_scanner;
 };
 
 class ProcessFilter : public QSortFilterProxyModel

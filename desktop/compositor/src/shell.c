@@ -20,6 +20,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <linux/input-event-codes.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 #include <wlr/util/log.h>
 #include "shell.h"
 
@@ -159,11 +162,31 @@ static void add_sample(struct iol_shell *sh, double y, uint32_t ms)
 	sh->nsamples++;
 }
 
+/* Ask the resident power menu to open: one line on its socket. 0 if sent. */
+static int power_menu_open(void)
+{
+	const char *dir = getenv("XDG_RUNTIME_DIR");
+	struct sockaddr_un sa = { .sun_family = AF_UNIX };
+	if (!dir || snprintf(sa.sun_path, sizeof(sa.sun_path), "%s/iolite-power.sock", dir) >= (int)sizeof(sa.sun_path))
+		return -1;
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return -1;
+	int ok = connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0 &&
+		 send(fd, "open\n", 5, MSG_NOSIGNAL) == 5;
+	close(fd);
+	return ok ? 0 : -1;
+}
+
 static int power_held(void *data)
 {
 	struct iol_shell *sh = data;
-	if (sh->power_down)
-		spawn("exec " POWER_MENU);
+	if (!sh->power_down)
+		return 0;
+	if (power_menu_open() < 0) {
+		wlr_log(WLR_INFO, "power menu not running, starting it");
+		spawn("exec " POWER_MENU);	/* starts it already open */
+	}
 	return 0;
 }
 
@@ -188,6 +211,7 @@ void shell_ready(struct iol_server *server)
 	/* WAYLAND_DISPLAY is set now: start the shell's own clients. */
 	spawn("exec " HOME_APP);
 	spawn("exec " KEYBOARD " --hidden");
+	spawn("exec " POWER_MENU " --daemon");	/* resident, so holding power opens it at once */
 }
 
 int shell_reserved_top(struct iol_server *server)

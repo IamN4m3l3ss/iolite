@@ -8,15 +8,19 @@
 #             sets PMU INFORM3 for S-Boot, one shot. Never `adb reboot recovery`:
 #             that writes the misc partition, which mainline can't clear.
 #   off       power off
-# Works from the active session as the user (logind allows reboot and the
-# reboot parameter there); /var/lib/iolite is writable by wheel.
+# Runs as the user: polkit lets wheel reboot and set the reboot parameter
+# (50-iolite-power.rules); /var/lib/iolite is writable by wheel.
 set -e
 case "${1:-normal}" in
 normal) exec systemctl reboot ;;
 options)
 	printf 'menu\n' > /var/lib/iolite/boot-request
 	exec systemctl reboot ;;
-recovery) exec systemctl reboot --reboot-argument=recovery ;;
+recovery)
+	# through logind: `systemctl --reboot-argument` writes the file itself (root only)
+	busctl call org.freedesktop.login1 /org/freedesktop/login1 \
+		org.freedesktop.login1.Manager SetRebootParameter s recovery
+	exec systemctl reboot ;;
 off) exec systemctl poweroff ;;
 *) echo "usage: iolite-reboot [normal|options|recovery|off]" >&2; exit 2 ;;
 esac

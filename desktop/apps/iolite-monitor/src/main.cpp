@@ -4,6 +4,7 @@
 #include <QQmlContext>
 #include <QtQml>
 
+#include "historygraph.h"
 #include "procmodel.h"
 #include "sysmon.h"
 
@@ -21,6 +22,7 @@ int main(int argc, char *argv[])
     ProcessFilter list;
     list.setSourceModel(&procs);
 
+    qmlRegisterType<HistoryGraph>("Iolite.Monitor", 1, 0, "HistoryGraph");
     QQmlApplicationEngine engine;
     // shared iolite QML modules; IOLITE_QML_PATH first, for development
     const QByteArray dev = qgetenv("IOLITE_QML_PATH");

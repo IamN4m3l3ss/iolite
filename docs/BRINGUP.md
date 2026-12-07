@@ -444,7 +444,7 @@ Safe display checked 2026-12-07: "Start iolite (safe display)" boots to the
 desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
 "display: safe display, staying on simpledrm").
 
-## Drivers batch 1 + slim kernel (2026-12-07): BUILT, NOT YET FLASHED
+## Drivers batch 1 + slim kernel (2026-12-07): FLASHED, works
 
 - cpufreq: cpufreq-dt on ACPM DVFS clocks (clk-acpm caches the rate; FREQ_GET is
   unsupported). Live test via /sys/kernel/debug/acpm-dvfs before: loop time scales exactly
@@ -470,3 +470,30 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
   uniLoader already carries.
 - Backups: private/backups/boot-before-drivers1.img (the BOOT that ran until now),
   private/backups/boot-drivers1-untrimmed.img (drivers, defconfig-size kernel).
+- Results on the phone: schedutil reaches 1950 / 2400 / 2080 MHz under load and idles at
+  the lowest level; throttling holds ~81-82 C at full load. 5 thermal zones, battery and
+  charger supplies (2.1 A cap, cycles reported), zram 11G. Stock CL2 table goes to 2730
+  MHz (we cap at 2080). Fuel gauge capacity was 2.5x low: Samsung's scale is
+  2.5 mAh/LSB = rsns 2 mOhm, not 5 (DT fixed, 4175 mAh design; in the next BOOT).
+
+## Power menu + restart targets (2026-12-07)
+
+- Hold power 450 ms: iolite-wm writes "open" to $XDG_RUNTIME_DIR/iolite-power.sock; the
+  menu (Quickshell, desktop/shell/power) runs hidden for the whole session, started by
+  iolite-wm (`iolite-power --daemon`). If it isn't running, iolite-wm starts it open.
+  Apps don't get KEY_POWER; logind ignores the power key (logind.conf.d).
+- iolite-reboot normal | options | recovery | off, as the user:
+  - recovery: logind SetRebootParameter "recovery" -> syscon-reboot-mode INFORM3 (one-shot,
+    lands in the flasher). Never the misc partition (`adb reboot recovery` is sticky).
+  - options: writes /var/lib/iolite/boot-request ("menu"); the initramfs reads and deletes
+    it and shows the iolite boot menu (initramfs change: in the next BOOT).
+  - polkit 50-iolite-power.rules: wheel may reboot / power off / set the reboot parameter
+    without a prompt (systemctl --reboot-argument writes the file itself = root only).
+- Smoothness: fbgrab (PC viewer) captured with wl_shm = a glReadPixels in the compositor,
+  ~100 ms frame stalls 15x a second while the viewer was connected. It now asks for a
+  linear dmabuf (screencopy v3 + linux-dmabuf, gbm on renderD128): a GPU blit, the CPU
+  read happens in fbgrab. Worst frame gap with the viewer on: 105 -> 20 ms.
+- iolite-monitor sampled /proc on the UI thread (25-50 ms each second + 15-40 ms each
+  1.5 s): sampling now runs on worker threads, graphs are a C++ scene-graph item
+  (HistoryGraph), the overview only updates while visible. `--autoscroll=1` measures the
+  process list: 60 fps, worst gap ~20 ms. IOLITE_MONITOR_TIMING=1 logs the costs.

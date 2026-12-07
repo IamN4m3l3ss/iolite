@@ -258,6 +258,7 @@ Item {
     }
 
     // ---- the list ----
+    property alias listView: list      // for --autoscroll
     ListView {
         id: list
         anchors.top: columns.bottom

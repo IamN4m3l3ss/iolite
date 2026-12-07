@@ -726,7 +726,6 @@ static void draw_home(void)
 
 	double cw = cell_w(), x0 = (lw - ndock * cw) / 2, y0 = dock_y();
 	fill(U(MARGIN + 30), U(y0 - 22), U(lw - 2 * MARGIN - 60), U(1) ? U(1) : 1, C_LINE);
-	text(W / 2, U(y0 - 36), F_SANS, U(12), C_INFO, AL_CENTER, "swipe up for apps");
 	for (int k = 0; k < ndock; k++)
 		draw_app(dock[k], x0 + k * cw, y0);
 }

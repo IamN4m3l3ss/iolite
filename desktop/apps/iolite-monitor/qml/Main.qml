@@ -21,7 +21,35 @@ Window {
             if (a.startsWith("--" + name + "=")) return a.slice(name.length + 3)
         return ""
     }
+    // --autoscroll=SECONDS: scroll the process list up and down and print
+    // frames per second and the longest gap between frames, each second
+    property int frames: 0
+    property real lastFrame: 0
+    property real worstGap: 0
+    Connections {
+        target: win
+        enabled: win.arg("autoscroll") !== ""
+        function onFrameSwapped() {
+            const t = Date.now()
+            if (win.lastFrame) win.worstGap = Math.max(win.worstGap, t - win.lastFrame)
+            win.lastFrame = t
+            win.frames++
+        }
+    }
+    Timer {
+        running: win.arg("autoscroll") !== ""
+        interval: 1000; repeat: true
+        onTriggered: { console.info("frames", win.frames, "worst-gap-ms", win.worstGap); win.frames = 0; win.worstGap = 0 }
+    }
+    SequentialAnimation {
+        running: win.arg("autoscroll") !== ""
+        loops: Animation.Infinite
+        NumberAnimation { target: procs.listView; property: "contentY"; from: 0; to: Math.max(0, procs.listView.contentHeight - procs.listView.height); duration: 3000; easing.type: Easing.InOutSine }
+        NumberAnimation { target: procs.listView; property: "contentY"; to: 0; duration: 3000; easing.type: Easing.InOutSine }
+    }
+
     Component.onCompleted: {
+        if (arg("autoscroll")) page = 1
         if (arg("detail")) perf.detail = arg("detail")
         if (arg("pin")) { page = 1; Processes.refresh(); procs.pin(parseInt(arg("pin"))) }
     }
@@ -82,6 +110,7 @@ Window {
         anchors.bottom: nav.top
         width: parent.width
 
+        Binding { target: System; property: "live"; value: perf.visible }
         PerformancePage {
             id: perf
             anchors.fill: parent
