@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor
+Comment=Performance and running processes
+Exec=iolite-monitor
+Icon=iolite-monitor
+Categories=System;Monitor;

@@ -1,4 +1,4 @@
-# iolite desktop: compositor and shell, built natively on the phone (dev.sh).
+# iolite desktop: compositor, shell and apps, built natively on the phone (dev.sh).
 project('iolite-desktop', 'c',
   version: '0.1.0',
   license: 'MIT',
@@ -24,3 +24,4 @@ foreign_toplevel_xml = proto_dir / 'wlr-foreign-toplevel-management-unstable-v1.
 
 subdir('compositor')
 subdir('shell/iolite-home')
+subdir('apps/iolite-monitor')

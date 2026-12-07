@@ -16,7 +16,14 @@ step() { printf '\n==> %s\n' "$*"; }
 
 if [[ "${SKIP_KERNEL:-0}" != 1 ]]; then
 	step "kernel Image + dtbs"
-	make -s -C "$KSRC" O="$KOUT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$JOBS" Image dtbs
+	K=(make -s -C "$KSRC" O="$KOUT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
+	# the repo's config is the source of truth: take it when it changed
+	if ! cmp -s "$P/kernel/config/d2s.config" "$KOUT/.config.repo" 2>/dev/null; then
+		cp "$P/kernel/config/d2s.config" "$KOUT/.config"
+		"${K[@]}" olddefconfig
+		cp "$P/kernel/config/d2s.config" "$KOUT/.config.repo"
+	fi
+	"${K[@]}" -j"$JOBS" Image dtbs
 fi
 IMAGE=$KOUT/arch/arm64/boot/Image
 DTB=$KOUT/arch/arm64/boot/dts/exynos/exynos9825-d2s.dtb
