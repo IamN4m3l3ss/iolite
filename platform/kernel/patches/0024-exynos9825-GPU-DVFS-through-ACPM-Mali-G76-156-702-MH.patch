@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Mon, 7 Dec 2026 20:59:03 +0100
-Subject: [PATCH 24/24] exynos9825: GPU DVFS through ACPM (Mali-G76 156-702
+Subject: [PATCH 24/25] exynos9825: GPU DVFS through ACPM (Mali-G76 156-702
  MHz)
 
 - exynos9820-g3d: samsung,gpu-clock-pll routes the core clock from PLL_G3D

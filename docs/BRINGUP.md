@@ -530,3 +530,20 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
 - iolite-monitor shows the GPU clock (devfreq cur_freq).
 - Before enabling G3D power-off: keep panfrost devfreq from setting rates while
   suspended (ACPM must not touch G3D with the domain off).
+
+## USB-C: MAX77705 CCIC (2026-12-07): FLASHED, works
+
+- drivers/usb/typec/max77705.c (exynos9820-mainline-android) built in, on the i2c-gpio MUIC bus
+  at 0x25, MFD interrupt 3. It replaces the old MUIC bootstrap (max77705-muic, config off),
+  whose CTRL1 readback was stale (read 0x51 without waiting for APCmdRes: "ctrl1=13").
+  CCIC hw 0x1a fw 4A.00.
+- dwc3: dr_mode otg + usb-role-switch, default peripheral; USB_ROLE_NONE (detach) maps to
+  peripheral, so the initramfs gadget (ncm+acm, ssh) keeps working.
+- OTG VBUS: charger regulator usb_otg_vbus, enabled by the CCIC when a sink is attached.
+- PD sink: 5 V 3 A or 9 V 1.67 A (15 W), charger input limit sequenced by the driver.
+  On the PC: "no PD contract: USB port, input limit 500 mA".
+- Tested: device mode on the PC; forced host role for 4 s: xHCI (USB 3.1 root hub too),
+  hubs found, back to device and the gadget rebinds itself. A real OTG device (stick,
+  Ethernet adapter) and a PD charger still to try.
+- Config: TYPEC=y, TYPEC_MAX77705=y, USB_UAS=m, EXFAT_FS=m, NTFS3_FS=m (USB Ethernet
+  RTL8152/AX88179/CDC ether/NCM were modules already).
