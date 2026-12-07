@@ -69,13 +69,16 @@ compositor will not need to change for that.
 
 ## Where this is going (2026-12-07)
 
-This C compositor is the working stopgap. The plan is all-Rust: the compositor
-rewritten on Smithay (this one stays the boot default until the Rust one does
-everything it does), the shell and apps in Rust with a Qt/QML front end
-(e.g. cxx-qt; not GTK), our own blur shader in place of scenefx, our own
-on-screen keyboard in place of wvkbd, matugen colours from the wallpaper. The
-panel's top-right corner is physically damaged: keep UI out of it.
+- **Compositor stays C**: iolite-wm on wlroots 0.20 + scenefx (blur,
+  rounded corners, shadows). No Smithay rewrite.
+- **Shell in Quickshell/QML**: status bar, home, app drawer, running apps,
+  quick panel. iolite-home (C) is the stopgap until then.
+- **Rust** for the on-screen keyboard (wvkbd is the stopgap) and
+  background services.
+- Look: Caelestia-like desktop shell, not basic mobile. The panel's
+  top-right corner is physically damaged: keep UI out of it.
 
-State on the phone: iolite-wm is enabled at boot (iolite-screen is the
-fallback); Rust (`rust`, `clang`) is installed for native builds; gtk4 was
-removed with the demo apps. Panel screenshots: `bringup/scratch-2026-12-06/shots/grab.sh NAME`.
+Order: real display driver first (exynos9825-decon, see ../BRINGUP.md),
+then the Quickshell shell, then shared Matugen theming for the shell and
+all our Qt apps (check whether qtengine is the right tool), then a Qt/QML
+task manager (CPU, RAM, GPU, processes with kill, battery/thermals).
