@@ -1,0 +1,382 @@
+#!/bin/sh
+# d2s bring-up init. Roots Arch from UFS userdata (writes confined to it by
+# the kernel's UFS guard), else from NBD on the PC, else stays a rescue shell.
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+/bin/busybox --install -s
+mkdir -p /proc /sys /dev /tmp /run /mnt/pstore /sys/kernel/config
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /tmp
+mount -t configfs configfs /sys/kernel/config
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+mount -t pstore pstore /mnt/pstore 2>/dev/null
+
+CON=/dev/tty0
+say() { echo "$*" > $CON; echo "$*" > /dev/kmsg; }
+hostname d2s
+
+# ---- boot mode -----------------------------------------------------------------
+# uniLoader passes on what S-Boot decided: iolite.bootmode=lpm (a charger
+# powered the phone on), fwup, normal (power key / reset) or unknown, plus
+# S-Boot's charging_mode, power-on source and reset reason (iolite.sboot.*).
+# /run is a tmpfs from here on and moves into Arch at switch_root, so Arch
+# sees /run/bootmode; the kmsg line keeps one record per boot in the journal.
+mount -t tmpfs -o mode=755,nosuid,nodev run /run
+BOOTMODE=$(sed -n 's/.*iolite\.bootmode=\([a-z]*\).*/\1/p' /proc/cmdline)
+BOOTMODE=${BOOTMODE:-unknown}
+{ echo "mode=$BOOTMODE"; tr ' ' '\n' < /proc/cmdline | sed -n 's/^iolite\.sboot\./sboot_/p'; } > /run/bootmode
+echo "d2s: boot mode $(tr '\n' ' ' < /run/bootmode)" > /dev/kmsg
+
+echo "d2s: userspace reached, $(uname -r), $(grep MemTotal /proc/meminfo)" > /dev/kmsg
+
+# A previous crash leaves its log in ramoops; show the tail on screen.
+if ls /mnt/pstore/* >/dev/null 2>&1; then
+	say "pstore from previous boot:"
+	ls /mnt/pstore > $CON
+	for f in /mnt/pstore/dmesg-ramoops-* /mnt/pstore/console-ramoops-*; do
+		[ -f "$f" ] && tail -n 25 "$f" > $CON
+	done
+fi
+
+# ---- USB gadget: NCM network + ACM serial -------------------------------
+G=/sys/kernel/config/usb_gadget/g1
+gadget_up() {
+	UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
+	[ -n "$UDC" ] || return 1
+	mkdir -p $G && cd $G || return 1
+	echo 0x1d6b > idVendor          # Linux Foundation
+	echo 0x0104 > idProduct         # Multifunction Composite Gadget
+	mkdir -p strings/0x409
+	echo "d2s-bringup" > strings/0x409/serialnumber
+	echo "mainline" > strings/0x409/manufacturer
+	echo "Note10+ d2s" > strings/0x409/product
+	mkdir -p configs/c.1/strings/0x409
+	echo "ncm+acm" > configs/c.1/strings/0x409/configuration
+	mkdir -p functions/ncm.usb0 functions/acm.GS0
+	ln -sf $G/functions/ncm.usb0 configs/c.1/
+	ln -sf $G/functions/acm.GS0 configs/c.1/
+	echo "$UDC" > UDC
+	cd /
+	return 0
+}
+
+n=0
+until gadget_up; do
+	n=$((n+1))
+	[ $n -ge 30 ] && break
+	sleep 1
+done
+if [ -e $G/UDC ] && [ -n "$(cat $G/UDC 2>/dev/null)" ]; then
+	say "USB gadget bound to $(cat $G/UDC)"
+	ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up && say "usb0 = 172.16.42.1"
+	cat > /tmp/udhcpd.conf <<EOF
+start 172.16.42.2
+end 172.16.42.2
+interface usb0
+option subnet 255.255.255.0
+lease_file /tmp/udhcpd.leases
+EOF
+	touch /tmp/udhcpd.leases
+	udhcpd /tmp/udhcpd.conf
+	telnetd -l /bin/sh -p 23 && say "telnet: 172.16.42.1:23"
+	# live view of the panel for the PC viewer (tools/fbview/view.sh)
+	[ -x /bin/fbgrab ] && { fbgrab --listen 9100 3 15 </dev/null >/dev/null 2>&1 & FBGRAB=$!; }
+	( while true; do
+		[ -c /dev/ttyGS0 ] && setsid sh -c 'exec /bin/sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+		sleep 1
+	  done ) &
+	SERLOOP=$!
+	say "serial shell: /dev/ttyACM0 on the PC"
+else
+	say "USB gadget FAILED: udc=[$(ls /sys/class/udc 2>/dev/null)]"
+fi
+
+# ---- real display driver ---------------------------------------------------
+# Everything above (banner, boot menu, fbsplash) draws on simpledrm. Just
+# before handing over, exynos9825-decon takes the panel over: zero-copy page
+# flips, TE vblank, brightness. It checks the pipeline before evicting
+# simpledrm, so a failed bind leaves the boot framebuffer working.
+# Fallback: "Start iolite (safe display)" in Boot options (hold Vol-Down),
+# or iolite.safedisplay on the command line.
+SAFE_DISPLAY=
+display_takeover() {
+	grep -q 'iolite.safedisplay' /proc/cmdline && SAFE_DISPLAY=1
+	if [ -n "$SAFE_DISPLAY" ]; then
+		say "display: safe display, staying on simpledrm"
+		: > /run/iolite-safe-display
+		return
+	fi
+	en=/sys/module/exynos9825_decon/parameters/enable
+	[ -w $en ] || { say "display: no exynos9825-decon in this kernel"; return; }
+	echo 1 > $en
+	echo 19030000.display-controller > /sys/bus/platform/drivers/exynos9825-decon/bind 2>/dev/null
+	if [ -e /sys/class/backlight/panel ]; then
+		say "display: exynos9825-decon"
+	else
+		echo 0 > $en
+		say "display: exynos9825-decon did not bind, staying on simpledrm"
+	fi
+}
+
+# ---- hand over to Arch's systemd ------------------------------------------
+# Everything started from the initramfs must go before switch_root: its
+# files are deleted then, and a surviving loop spins on "sleep: not found".
+# Arch's serial-getty@ttyGS0 takes over the serial console.
+enter_arch() {
+	[ -n "$SERLOOP" ] && kill $SERLOOP 2>/dev/null
+	pkill -f ttyGS0 2>/dev/null
+	killall telnetd udhcpd 2>/dev/null
+	[ -n "$FBGRAB" ] && kill $FBGRAB 2>/dev/null	# Arch runs its own (iolite-fbgrab)
+	display_takeover
+	mount --move /dev /newroot/dev
+	mount --move /proc /newroot/proc
+	mount --move /sys /newroot/sys
+	mount --move /run /newroot/run 2>/dev/null
+	exec switch_root /newroot /usr/lib/systemd/systemd
+}
+
+# ---- the phone's own UFS: userdata (Arch root) and cache (boot requests) ----
+# The kernel's UFS write guard (ufshcd_core.d2s_readonly) refuses every write
+# except WRITE(10/16) inside ufshcd_core.d2s_rw_window. Userdata is only
+# mounted read-write if that window is exactly the partition (UD_OK=1).
+UD= CACHE= UD_OK= UD_FS=
+ufs_scan() {
+	win=$(sed -n 's/.*ufshcd_core.d2s_rw_window=\([0-9]*,[0-9]*\).*/\1/p' /proc/cmdline)
+	n=0
+	until [ -e /sys/class/scsi_host/host0/scan ]; do
+		n=$((n+1)); [ $n -ge 10 ] && { say "ufs: no UFS host"; return 1; }
+		sleep 1
+	done
+	ls -d /sys/class/scsi_disk/0:0:0:0 >/dev/null 2>&1 || echo "0 0 0" > /sys/class/scsi_host/host0/scan
+	n=0
+	while :; do
+		for u in /sys/class/block/sda*/uevent; do
+			grep -qx 'PARTNAME=userdata' "$u" 2>/dev/null && UD=$(basename $(dirname "$u"))
+			grep -qx 'PARTNAME=cache' "$u" 2>/dev/null && CACHE=$(basename $(dirname "$u"))
+		done
+		[ -n "$UD" ] && break
+		n=$((n+1)); [ $n -ge 10 ] && { say "ufs: no userdata partition"; return 1; }
+		sleep 1
+	done
+	# The guard refuses UNMAP and WRITE SAME: never let the block layer issue them.
+	SD=/sys/class/scsi_disk/0:0:0:0
+	echo disabled > $SD/provisioning_mode 2>/dev/null
+	echo 0 > $SD/max_write_same_blocks 2>/dev/null
+	bs=$(cat /sys/block/sda/queue/logical_block_size)
+	st=$(( $(cat /sys/class/block/$UD/start) * 512 / bs ))
+	sz=$(( $(cat /sys/class/block/$UD/size) * 512 / bs ))
+	if [ -n "$win" ] && [ "$st,$sz" = "$win" ]; then UD_OK=1
+	else say "ufs: window [$win] != userdata $st,$sz: userdata stays read-only"; fi
+	if [ "$(dd if=/dev/$UD bs=4096 skip=16 count=1 2>/dev/null | head -c 72 | tail -c 8)" = "_BHRfS_M" ]; then
+		UD_FS=btrfs
+	else
+		UD_FS=ext4
+	fi
+	return 0
+}
+BTRFS_OPT=noatime,nodiscard,compress=zstd:1
+# userdata top level (btrfs subvolid 5, or the ext4 root) at /mnt/ud
+ud_mount() {
+	mkdir -p /mnt/ud
+	mountpoint -q /mnt/ud && return 0
+	[ -n "$UD_OK" ] && rw=rw || rw=ro
+	if [ "$UD_FS" = btrfs ]; then
+		mount -t btrfs -o $rw,subvolid=5,$BTRFS_OPT /dev/$UD /mnt/ud
+	else
+		mount -t ext4 -o $rw,noatime,nodiscard /dev/$UD /mnt/ud
+	fi
+}
+ud_umount() { sync; umount /mnt/ud 2>/dev/null; }
+
+try_ufs() {
+	[ -n "$UD" ] && [ -n "$UD_OK" ] || return 1
+	mkdir -p /newroot
+	if [ "$UD_FS" = btrfs ]; then
+		mount -t btrfs -o rw,subvol=@,$BTRFS_OPT /dev/$UD /newroot || { say "ufs: mount of $UD (@) failed"; return 1; }
+	else
+		mount -t ext4 -o rw,noatime,nodiscard /dev/$UD /newroot || { say "ufs: mount of $UD failed"; return 1; }
+	fi
+	[ -x /newroot/usr/lib/systemd/systemd ] || { say "ufs: no systemd on $UD"; umount /newroot; return 1; }
+	say "arch: root on UFS $UD ($UD_FS) mounted, switching to systemd"
+	enter_arch
+}
+
+# ---- boot requests: the flasher's "Boot options" writes one 4 KiB block to
+# the start of Android's unused cache partition: "IOLREQ1 <nonce> <action>".
+# Mainline only reads it and remembers handled nonces in userdata
+# (iolite/last-req), so it never has to write the cache partition.
+boot_request() {
+	[ -n "$CACHE" ] || return 1
+	set -- $(dd if=/dev/$CACHE bs=4096 count=1 2>/dev/null | head -c 80 | head -n 1)
+	[ "$1" = IOLREQ1 ] && [ -n "$2" ] && [ -n "$3" ] || return 1
+	[ -n "$UD_OK" ] && ud_mount || return 1
+	last=$(cat /mnt/ud/iolite/last-req 2>/dev/null)
+	if [ "$2" = "$last" ]; then ud_umount; return 1; fi
+	mkdir -p /mnt/ud/iolite && echo "$2" > /mnt/ud/iolite/last-req
+	ud_umount
+	REQ=$3
+	return 0
+}
+
+# ---- snapshots (btrfs layout: @ root, @home, @snapshots/<name> read-only) ---
+# <name> = YYYYMMDD-HHMMSS-reason, newest first
+snap_list() { ls -1 /mnt/ud/@snapshots 2>/dev/null | grep -E '^[0-9]{8}-[0-9]{6}-' | sort -r | head -n 14; }
+snap_label() { echo "$1" | sed -E 's/^([0-9]{4})([0-9]{2})([0-9]{2})-([0-9]{2})([0-9]{2})[0-9]{2}-(.*)$/\1-\2-\3  \4:\5|\6/'; }
+# choose a snapshot (prints its name, empty = back)
+snap_pick() {
+	names=$(snap_list)
+	[ -n "$names" ] || { iolite-menu pick --title "$1" --note "no snapshots yet" "Back|" >/dev/null; return 1; }
+	set --
+	for n in $names; do set -- "$@" "$(snap_label "$n")"; done
+	i=$(iolite-menu pick --title "$TITLE" --note "$NOTE" "$@" "Back|") || return 1
+	echo "$names" | sed -n "$((i + 1))p"
+}
+
+try_snapshot() {
+	ud_mount || return 1
+	TITLE="Try a snapshot" NOTE="boots it with changes kept in RAM only"
+	snap=$(snap_pick "$TITLE") || { ud_umount; return 1; }
+	[ -n "$snap" ] || { ud_umount; return 1; }
+	ud_umount
+	mkdir -p /ovl /newroot && mount -t tmpfs -o size=2g tmpfs /ovl &&
+	mkdir -p /ovl/lower /ovl/up /ovl/work &&
+	mount -t btrfs -o ro,subvol=@snapshots/$snap,$BTRFS_OPT /dev/$UD /ovl/lower &&
+	mount -t overlay overlay -o lowerdir=/ovl/lower,upperdir=/ovl/up,workdir=/ovl/work /newroot || {
+		iolite-menu msg "Could not start the snapshot" "$snap"; sleep 3; return 1; }
+	echo "snapshot=$snap" > /newroot/etc/iolite-session 2>/dev/null	# overlay upper (RAM)
+	say "arch: trying snapshot $snap (overlay, changes discarded)"
+	enter_arch
+}
+
+rollback() {
+	ud_mount || return 1
+	TITLE="Roll back to a snapshot" NOTE="the current system is kept as a snapshot"
+	snap=$(snap_pick "$TITLE") || { ud_umount; return 1; }
+	[ -n "$snap" ] || { ud_umount; return 1; }
+	c=$(iolite-menu pick --title "Roll back?" --note "to $(snap_label "$snap" | tr '|' ' ')" --default 1 \
+		"Roll back|the current system becomes a snapshot" "Cancel|") 
+	[ "$c" = 0 ] || { ud_umount; return 1; }
+	iolite-menu msg "Rolling back" "$snap"
+	# no RTC yet: the kernel clock is wrong here, so use the last time
+	# systemd-timesyncd saved in the root (good to the last shutdown)
+	ts=$(date +%Y%m%d-%H%M%S)
+	[ "$(date +%Y)" -ge 2026 ] 2>/dev/null ||
+		ts=$(date -r /mnt/ud/@/var/lib/systemd/timesync/clock +%Y%m%d-%H%M%S 2>/dev/null) ||
+		ts=00000000-000000
+	keep=$ts-before-rollback
+	[ -e "/mnt/ud/@snapshots/$keep" ] && keep=$keep-$$
+	if mv /mnt/ud/@ "/mnt/ud/@snapshots/$keep" &&
+	   iolite-btrfs snap "/mnt/ud/@snapshots/$snap" /mnt/ud/@; then
+		iolite-btrfs ro "/mnt/ud/@snapshots/$keep" 1
+		say "rollback: @ <- $snap (previous root kept as $keep)"
+		ud_umount
+		iolite-menu msg "Rolled back" "previous system kept as $keep"
+		sleep 2
+		return 0
+	fi
+	# undo a half-done rollback
+	[ -d /mnt/ud/@ ] || mv "/mnt/ud/@snapshots/$keep" /mnt/ud/@
+	ud_umount
+	iolite-menu msg "Rollback failed" "nothing was changed"
+	sleep 3
+	return 1
+}
+
+rescue_shell() {
+	iolite-menu msg "Rescue shell" "telnet 172.16.42.1  -  'touch /tmp/menu' to return"
+	rm -f /tmp/menu
+	until [ -e /tmp/menu ]; do sleep 1; done
+}
+
+boot_menu() {
+	while :; do
+		set -- "Start iolite|$UD_FS root on userdata" \
+			"Start iolite (safe display)|boot framebuffer, no display driver"
+		acts="boot safe"
+		if [ "$UD_FS" = btrfs ] && [ -n "$UD_OK" ]; then
+			set -- "$@" "Try a snapshot|temporary, changes are discarded" \
+				"Roll back to a snapshot|the current system is kept as a snapshot"
+			acts="$acts try roll"
+		fi
+		set -- "$@" "Start from PC|Arch over USB (NBD)" "Rescue shell|telnet 172.16.42.1" \
+			"Restart to flasher|" "Power off|"
+		acts="$acts nbd shell flasher off"
+		i=$(iolite-menu pick --title "Boot options" --note "iolite $(cat /etc/iolite-version 2>/dev/null)" "$@")
+		a=$(echo $acts | cut -d' ' -f$((i + 1)))
+		case "$a" in
+		boot) try_ufs ;;
+		safe) SAFE_DISPLAY=1; try_ufs ;;
+		try) try_snapshot ;;
+		roll) rollback && try_ufs ;;
+		nbd) iolite-menu msg "Starting from PC" "waiting for nbd-server on 172.16.42.2"; try_arch ;;
+		shell) rescue_shell ;;
+		flasher) iolite-menu msg "Restarting to flasher"; iolite-menu reboot recovery ;;
+		off) iolite-menu msg "Powering off"; iolite-menu reboot poweroff ;;
+		esac
+	done
+}
+
+# ---- Arch Linux ARM root over USB (NBD from the PC) -----------------------
+# The PC serves an ext4 image as export "arch" on 172.16.42.2:10809. If it is
+# there, mount it and hand over to systemd; otherwise stay in this rescue shell.
+# Holding Vol-Down while the banner shows is not wired up yet; to force the
+# rescue shell, just stop nbd-server on the PC.
+try_arch() {
+	[ -b /dev/nbd0 ] || { say "arch: no /dev/nbd0 (CONFIG_BLK_DEV_NBD?)"; return 1; }
+	n=0
+	until nc -z -w 1 172.16.42.2 10809 2>/dev/null; do
+		n=$((n+1))
+		# after 10 s tell the user on screen; keep retrying forever
+		# (rescue shell: telnet 172.16.42.1 is already up)
+		if [ $n -eq 10 ]; then
+			say "arch: no NBD server on PC yet, waiting"
+			[ -f /wait.bgra.gz ] && zcat /wait.bgra.gz > /tmp/wait.bgra && /bin/fbsplash /tmp/wait.bgra --exit >/dev/null 2>&1
+		fi
+		[ -e /tmp/no-arch ] && { say "arch: cancelled (/tmp/no-arch)"; return 1; }
+		sleep 1
+	done
+	nbd-client -b 4096 -N arch 172.16.42.2 10809 /dev/nbd0 || { say "arch: nbd-client failed"; return 1; }
+	# busybox nbd-client returns before its child has attached the socket
+	# (NBD_DO_IT); wait until the device really has a size and reads.
+	n=0
+	until [ "$(cat /sys/block/nbd0/size 2>/dev/null)" -gt 0 ] 2>/dev/null &&
+	      dd if=/dev/nbd0 of=/dev/null bs=4096 count=1 2>/dev/null; do
+		n=$((n+1)); [ $n -ge 15 ] && { say "arch: nbd0 never became readable"; nbd-client -d /dev/nbd0; return 1; }
+		sleep 1
+	done
+	mkdir -p /newroot
+	mount -t ext4 -o rw,noatime /dev/nbd0 /newroot || { say "arch: mount failed"; nbd-client -d /dev/nbd0; return 1; }
+	[ -x /newroot/usr/lib/systemd/systemd ] || { say "arch: no systemd in image"; umount /newroot; nbd-client -d /dev/nbd0; return 1; }
+	say "arch: root on NBD mounted, switching to systemd"
+	enter_arch
+}
+# ---- choose the root ----------------------------------------------------------
+# Boot options open on a flasher request, Volume Down held now, or
+# iolite.menu on the command line; iolite.root=nbd forces the PC root.
+REQ=
+ufs_scan
+boot_request
+iolite-menu keyheld && REQ=menu
+grep -q 'iolite.menu' /proc/cmdline && REQ=menu
+grep -q 'iolite.root=nbd' /proc/cmdline && REQ=nbd
+say "boot: userdata=$UD ($UD_FS, rw=${UD_OK:-no}) request=${REQ:-none}"
+case "$REQ" in
+menu) boot_menu ;;
+nbd) ;;
+*) try_ufs ;;
+esac
+if [ -n "$(cat $G/UDC 2>/dev/null)" ]; then
+	try_arch
+fi
+
+say "dmesg errors:"
+dmesg | grep -iE 'error|fail|unable|timeout' | tail -n 15 > $CON
+
+# Stay alive (PID 1 must never exit); heartbeat proves the system is not hung.
+while true; do
+	sleep 30
+	say "alive $(cut -d' ' -f1 /proc/uptime)s udc=$(cat /sys/class/udc/*/state 2>/dev/null)"
+done

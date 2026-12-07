@@ -1,0 +1,384 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Sun, 6 Dec 2026 21:21:07 +0100
+Subject: [PATCH 08/21] d2s: touchscreen works (USI03 HSI2C, ACPM PMIC rails,
+ sec_ts power-on timing)
+
+- USI03 of PERIC0 described with exynos850-usi, HSI2C as exynosautov9
+  variant with the real IPCLK/PCLK (was a fake fixed clock, gates got
+  switched off by clk_disable_unused).
+- ACPM on Exynos9820/9825: samsung,exynos9820-acpm-ipc (channel table at
+  SRAM+0x7000) and samsung,exynos9820-mbox (doorbell INTGR0 bit 16+ch).
+- S2MPS19 behind ACPM channel 2 with ldo19m (tsp_io 1.8 V) and ldo27m
+  (tsp_avdd 3.0 V).
+- sec_ts: dvdd before avdd, 70 ms quiet bus after power-on (the IC stays
+  in its bootloader if addressed early), SW reset if still in boot mode.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts | 34 ++++++++-
+ arch/arm64/boot/dts/exynos/exynos9825.dtsi    | 76 ++++++++++++++-----
+ drivers/firmware/samsung/exynos-acpm.c        | 15 +++-
+ drivers/input/touchscreen/sec_ts.c            | 26 ++++---
+ drivers/mailbox/exynos-mailbox.c              | 44 ++++++++++-
+ 5 files changed, 155 insertions(+), 40 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index d09cc62ac..0ccdd7c69 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -247,14 +247,42 @@ muic_i2c_pins: muic-i2c-pins {
+ 
+ };
+ 
++/*
++ * Main PMIC S2MPS19 behind ACPM (channel 2, speedy 0).  Only the rails Linux
++ * needs are described; everything else stays as the bootloader/APM left it.
++ */
++&acpm_ipc {
++	pmic-1 {
++		compatible = "samsung,s2mps19-pmic";
++		interrupts-extended = <&gpa0 1 IRQ_TYPE_LEVEL_LOW>;
++
++		regulators {
++			tsp_io: ldo19m {
++				regulator-name = "tsp_io";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++			};
++
++			tsp_avdd: ldo27m {
++				regulator-name = "tsp_avdd";
++				regulator-min-microvolt = <3000000>;
++				regulator-max-microvolt = <3000000>;
++			};
++		};
++	};
++};
++
++&usi_peric0_03 {
++	status = "okay";
++};
++
+ &hsi2c_10 {
+ 	status = "okay";
+ 
+ 	touchscreen@48 {
+ 		compatible = "sec,sec_ts";
+-		/* tsp_io/tsp_avdd (S2MPS19) are not described yet, so the IC is
+-		 * unpowered and probing it stalls boot ~20 s on i2c timeouts. */
+-		status = "disabled";
++		dvdd-supply = <&tsp_io>;
++		avdd-supply = <&tsp_avdd>;
+ 		reg = <0x48>;
+ 		interrupt-parent = <&gpa1>;
+ 		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825.dtsi b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+index df1c85b1d..d32e9eb64 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+@@ -10,6 +10,7 @@
+ 
+ #include <dt-bindings/clock/exynos9820.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/soc/samsung,exynos-usi.h>
+ 
+ / {
+ 	compatible = "samsung,exynos9825";
+@@ -116,12 +117,6 @@ oscclk: clock-osc {
+ 		clock-output-names = "oscclk";
+ 	};
+ 
+-	hsi2c10_clock: clock-hsi2c10 {
+-		compatible = "fixed-clock";
+-		#clock-cells = <0>;
+-		clock-frequency = <200000000>;
+-	};
+-
+ 	pmu-a55 {
+ 		compatible = "arm,armv8-pmuv3";
+ 		interrupts = <GIC_SPI 141 IRQ_TYPE_LEVEL_HIGH>,
+@@ -158,6 +153,14 @@ psci {
+ 		cpu_on = <0xc4000003>;
+ 	};
+ 
++	firmware {
++		acpm_ipc: power-management {
++			compatible = "samsung,exynos9820-acpm-ipc";
++			mboxes = <&ap2apm_mailbox>;
++			shmem = <&apm_sram>;
++		};
++	};
++
+ 	soc: soc@0 {
+ 		compatible = "simple-bus";
+ 		ranges = <0x0 0x0 0x0 0x20000000>;
+@@ -249,6 +252,22 @@ cmu_peric0: clock-controller@10400000 {
+ 			clock-names = "oscclk", "bus", "ip";
+ 		};
+ 
++		/* APM firmware (ACPM) SRAM; channel table at +0x7000 */
++		apm_sram: sram@2039000 {
++			compatible = "mmio-sram";
++			reg = <0x2039000 0x30000>;
++			#address-cells = <1>;
++			#size-cells = <1>;
++			ranges = <0x0 0x2039000 0x30000>;
++		};
++
++		ap2apm_mailbox: mailbox@15900000 {
++			compatible = "samsung,exynos9820-mbox";
++			reg = <0x15900000 0x1000>;
++			interrupts = <GIC_SPI 40 IRQ_TYPE_LEVEL_HIGH>;
++			#mbox-cells = <0>;
++		};
++
+ 		sysreg_peric0: syscon@10420000 {
+ 			compatible = "samsung,exynos9825-peric0-sysreg", "syscon";
+ 			reg = <0x10420000 0x10000>;
+@@ -273,23 +292,38 @@ serial_0: serial@10440000 {
+ 			status = "disabled";
+ 		};
+ 
+-		hsi2c_10: i2c@104b0000 {
+-			compatible = "samsung,exynos5-hsi2c";
+-			reg = <0x104b0000 0x1000>;
+-			interrupts = <GIC_SPI 388 IRQ_TYPE_LEVEL_HIGH>;
++		/*
++		 * USI03 of PERIC0 (stock alias usi6, SW_CONF at SYSREG_PERIC0
++		 * +0x101c), used as HSI2C for the touchscreen.  The USI node
++		 * claims the real gates so clk_disable_unused leaves them on
++		 * and puts the block in I2C mode.
++		 */
++		usi_peric0_03: usi@104b00c0 {
++			compatible = "samsung,exynos850-usi";
++			reg = <0x104b00c0 0x20>;
++			samsung,sysreg = <&sysreg_peric0 0x101c>;
++			samsung,mode = <USI_MODE_I2C>;
+ 			#address-cells = <1>;
+-			#size-cells = <0>;
+-			/*
+-			 * USI10 ipclk is not exposed by the exynos9820 clock
+-			 * driver yet; the bootloader leaves the PERIC1 CMU
+-			 * running, so a fixed rate handle suffices for the
+-			 * HSI2C divider math (vendor default-clk = 200 MHz).
+-			 */
+-			clocks = <&hsi2c10_clock>;
+-			clock-names = "hsi2c";
+-			pinctrl-names = "default";
+-			pinctrl-0 = <&hsi2c10_bus>;
++			#size-cells = <1>;
++			ranges;
++			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_USI03_USI_PCLK>,
++				 <&cmu_peric0 CLK_GOUT_PERIC0_USI03_USI_IPCLK>;
++			clock-names = "pclk", "ipclk";
+ 			status = "disabled";
++
++			hsi2c_10: i2c@104b0000 {
++				compatible = "samsung,exynosautov9-hsi2c";
++				reg = <0x104b0000 0xc0>;
++				interrupts = <GIC_SPI 388 IRQ_TYPE_LEVEL_HIGH>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				clocks = <&cmu_peric0 CLK_GOUT_PERIC0_USI03_USI_IPCLK>,
++					 <&cmu_peric0 CLK_GOUT_PERIC0_USI03_USI_PCLK>;
++				clock-names = "hsi2c", "hsi2c_pclk";
++				pinctrl-names = "default";
++				pinctrl-0 = <&hsi2c10_bus>;
++				status = "disabled";
++			};
+ 		};
+ 
+ 		cmu_fsys0a: clock-controller@10a00000 {
+diff --git a/drivers/firmware/samsung/exynos-acpm.c b/drivers/firmware/samsung/exynos-acpm.c
+index 942a2e9f0..25871d0a4 100644
+--- a/drivers/firmware/samsung/exynos-acpm.c
++++ b/drivers/firmware/samsung/exynos-acpm.c
+@@ -40,6 +40,7 @@
+ #define ACPM_TX_TIMEOUT_US		500000
+ 
+ #define ACPM_GS101_INITDATA_BASE	0xa000
++#define ACPM_EXYNOS9820_INITDATA_BASE	0x7000
+ 
+ /**
+  * struct acpm_shmem - shared memory configuration information.
+@@ -566,7 +567,7 @@ static void acpm_chan_shmem_get_params(struct acpm_chan *achan,
+ 	rx->rear = base + readl(&chan_shmem->tx_rear);
+ 	rx->front = base + readl(&chan_shmem->tx_front);
+ 
+-	dev_vdbg(achan->acpm->dev, "ID = %d poll = %d, mlen = %d, qlen = %d\n",
++	dev_info(achan->acpm->dev, "chan %d: poll %d, mlen %d, qlen %d\n",
+ 		 achan->id, achan->poll_completion, achan->mlen, achan->qlen);
+ }
+ 
+@@ -741,6 +742,10 @@ static int acpm_probe(struct platform_device *pdev)
+ 	acpm->handle.ops = &exynos_acpm_driver_ops;
+ 
+ 	platform_set_drvdata(pdev, acpm);
++	dev_info(dev, "%u channels\n", acpm->num_chans);
++
++	if (!match_data->acpm_clk_dev_name)
++		return devm_of_platform_populate(dev);
+ 
+ 	acpm_clk_pdev = platform_device_register_data(dev,
+ 						match_data->acpm_clk_dev_name,
+@@ -881,7 +886,15 @@ static const struct acpm_match_data acpm_gs101 = {
+ 	.acpm_clk_dev_name = "gs101-acpm-clk",
+ };
+ 
++static const struct acpm_match_data acpm_exynos9820 = {
++	.initdata_base = ACPM_EXYNOS9820_INITDATA_BASE,
++};
++
+ static const struct of_device_id acpm_match[] = {
++	{
++		.compatible = "samsung,exynos9820-acpm-ipc",
++		.data = &acpm_exynos9820,
++	},
+ 	{
+ 		.compatible = "google,gs101-acpm-ipc",
+ 		.data = &acpm_gs101,
+diff --git a/drivers/input/touchscreen/sec_ts.c b/drivers/input/touchscreen/sec_ts.c
+index 088427f8a..149c609bd 100644
+--- a/drivers/input/touchscreen/sec_ts.c
++++ b/drivers/input/touchscreen/sec_ts.c
+@@ -334,16 +334,18 @@ static int sec_ts_power_on(struct sec_ts_data *ts)
+ {
+ 	int ret;
+ 
+-	if (ts->avdd) {
+-		ret = regulator_enable(ts->avdd);
++	/* vendor order: I/O rail first, then the analog rail */
++	if (ts->dvdd) {
++		ret = regulator_enable(ts->dvdd);
+ 		if (ret)
+ 			return ret;
+ 	}
+-	if (ts->dvdd) {
+-		ret = regulator_enable(ts->dvdd);
++	usleep_range(1000, 1100);
++	if (ts->avdd) {
++		ret = regulator_enable(ts->avdd);
+ 		if (ret) {
+-			if (ts->avdd)
+-				regulator_disable(ts->avdd);
++			if (ts->dvdd)
++				regulator_disable(ts->dvdd);
+ 			return ret;
+ 		}
+ 	}
+@@ -351,13 +353,13 @@ static int sec_ts_power_on(struct sec_ts_data *ts)
+ 		gpiod_set_value_cansleep(ts->reset_gpio, 0);
+ 		usleep_range(10000, 11000);
+ 		gpiod_set_value_cansleep(ts->reset_gpio, 1);
+-		usleep_range(10000, 11000);
+ 	}
+ 	/*
+-	 * Without a reset GPIO the IC is left as the bootloader put it
+-	 * (rails are regulator-boot-on in the vendor DT); the probe's
+-	 * retry + boot-complete wait handles a still-booting IC.
++	 * The IC's bootloader verifies the firmware right after power-up and
++	 * stays in boot mode if the host talks to it during that window, so
++	 * keep the bus quiet like the vendor driver does (70 ms).
+ 	 */
++	msleep(70);
+ 
+ 	return 0;
+ }
+@@ -469,7 +471,9 @@ static int sec_ts_probe(struct i2c_client *client)
+ 	memset(data, 0, sizeof(data));
+ 	ret = sec_ts_i2c_read(ts, SEC_TS_READ_BOOT_STATUS, data, 1);
+ 	if (ret == 0 && data[0] == SEC_TS_STATUS_BOOT_MODE) {
+-		dev_info(dev, "sec_ts: IC in boot mode, waiting for app mode\n");
++		dev_info(dev, "sec_ts: IC in boot mode, software reset\n");
++		sec_ts_i2c_write(ts, SEC_TS_CMD_SW_RESET, NULL, 0);
++		msleep(300);
+ 		ret = sec_ts_wait_for_boot_complete(ts);
+ 		if (ret < 0) {
+ 			dev_err(dev, "sec_ts: IC stuck in boot mode\n");
+diff --git a/drivers/mailbox/exynos-mailbox.c b/drivers/mailbox/exynos-mailbox.c
+index fa02f1894..687f4246a 100644
+--- a/drivers/mailbox/exynos-mailbox.c
++++ b/drivers/mailbox/exynos-mailbox.c
+@@ -29,9 +29,35 @@
+  * @regs:	mailbox registers base address.
+  * @mbox:	pointer to the mailbox controller.
+  */
++/*
++ * Exynos9820/9825 AP2APM mailbox (older IP): the doorbell towards the APM is
++ * INTGR0 (+0x08), upper half, one bit per channel.  No pclk in the vendor DT
++ * (APM block is always on) and the AP-side masks are left as firmware set them.
++ */
++#define EXYNOS9820_MBOX_INTGR0		0x08
++#define EXYNOS9820_MBOX_INTGR0_SHIFT	16
++
++struct exynos_mbox_data {
++	u32 intgr;
++	u32 shift;
++	bool legacy;	/* exynos9820: optional clock, don't touch INTMR0 */
++};
++
++static const struct exynos_mbox_data gs101_mbox_data = {
++	.intgr = EXYNOS_MBOX_INTGR1,
++	.shift = 0,
++};
++
++static const struct exynos_mbox_data exynos9820_mbox_data = {
++	.intgr = EXYNOS9820_MBOX_INTGR0,
++	.shift = EXYNOS9820_MBOX_INTGR0_SHIFT,
++	.legacy = true,
++};
++
+ struct exynos_mbox {
+ 	void __iomem *regs;
+ 	struct mbox_controller *mbox;
++	const struct exynos_mbox_data *data;
+ };
+ 
+ static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
+@@ -50,7 +76,8 @@ static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
+ 		return -EINVAL;
+ 	}
+ 
+-	writel(BIT(msg->chan_id), exynos_mbox->regs + EXYNOS_MBOX_INTGR1);
++	writel(BIT(msg->chan_id + exynos_mbox->data->shift),
++	       exynos_mbox->regs + exynos_mbox->data->intgr);
+ 
+ 	return 0;
+ }
+@@ -80,7 +107,8 @@ static struct mbox_chan *exynos_mbox_of_xlate(struct mbox_controller *mbox,
+ }
+ 
+ static const struct of_device_id exynos_mbox_match[] = {
+-	{ .compatible = "google,gs101-mbox" },
++	{ .compatible = "google,gs101-mbox", .data = &gs101_mbox_data },
++	{ .compatible = "samsung,exynos9820-mbox", .data = &exynos9820_mbox_data },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, exynos_mbox_match);
+@@ -110,7 +138,14 @@ static int exynos_mbox_probe(struct platform_device *pdev)
+ 	if (IS_ERR(exynos_mbox->regs))
+ 		return PTR_ERR(exynos_mbox->regs);
+ 
+-	pclk = devm_clk_get_enabled(dev, "pclk");
++	exynos_mbox->data = of_device_get_match_data(dev);
++	if (!exynos_mbox->data)
++		return -EINVAL;
++
++	if (exynos_mbox->data->legacy)
++		pclk = devm_clk_get_optional_enabled(dev, "pclk");
++	else
++		pclk = devm_clk_get_enabled(dev, "pclk");
+ 	if (IS_ERR(pclk))
+ 		return dev_err_probe(dev, PTR_ERR(pclk),
+ 				     "Failed to enable clock.\n");
+@@ -126,7 +161,8 @@ static int exynos_mbox_probe(struct platform_device *pdev)
+ 	platform_set_drvdata(pdev, exynos_mbox);
+ 
+ 	/* Mask out all interrupts. We support just polling channels for now. */
+-	writel(EXYNOS_MBOX_INTMR0_MASK, exynos_mbox->regs + EXYNOS_MBOX_INTMR0);
++	if (!exynos_mbox->data->legacy)
++		writel(EXYNOS_MBOX_INTMR0_MASK, exynos_mbox->regs + EXYNOS_MBOX_INTMR0);
+ 
+ 	return devm_mbox_controller_register(dev, mbox);
+ }

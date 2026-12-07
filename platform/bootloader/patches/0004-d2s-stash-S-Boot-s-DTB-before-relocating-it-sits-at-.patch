@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 16:55:42 +0100
+Subject: [PATCH 4/5] d2s: stash S-Boot's DTB before relocating (it sits at
+ 0x8a000000, inside our copy)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/aarch64/reloc.S | 42 +++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/arch/aarch64/reloc.S b/arch/aarch64/reloc.S
+index b6fb485..5986891 100644
+--- a/arch/aarch64/reloc.S
++++ b/arch/aarch64/reloc.S
+@@ -9,6 +9,9 @@
+ #endif
+ 
+ .extern _reloc_size
++
++#define FDT_STASH	0x8c400000	/* free: above our image (..0x8c262000), below the kernel (0x90000000) */
++#define FDT_STASH_MAX	0x200000
+ .extern _start
+ 
+ ENTRY_ALIAS(_head)
+@@ -28,9 +31,46 @@ ENTRY_ALIAS(_rel_stack_size)
+ ENTRY_ALIAS( _reloc_entry)
+ 	adr	x4, _start
+ 	ldr	x5, _rel_stack_base
++	ldr	x6,  _rel_stack_size
++
++	/*
++	 * d2s: S-Boot passes its DTB in x0 (0x8a000000), inside the range the
++	 * copy below overwrites. Its bootargs tell a charger (LPM) boot from a
++	 * normal one, so stash it first at FDT_STASH, if that overlaps neither
++	 * our current image nor its destination, and pass the stash on in x0.
++	 */
++	ldr	x7, =FDT_STASH
++	add	x8, x7, #FDT_STASH_MAX
++	add	x9, x5, x6		/* destination end */
++	cmp	x7, x9
++	b.lo	_nostash
++	add	x9, x4, x6		/* current image end */
++	cmp	x8, x4
++	b.ls	1f
++	cmp	x7, x9
++	b.lo	_nostash
++1:	ldr	w9, [x0]		/* FDT magic 0xd00dfeed, big endian */
++	mov	w10, #0x0dd0
++	movk	w10, #0xedfe, lsl #16
++	cmp	w9, w10
++	b.ne	_nostash
++	ldr	w9, [x0, #4]		/* totalsize, big endian */
++	rev	w9, w9
++	cmp	x9, #FDT_STASH_MAX
++	b.hi	_nostash
++	add	x9, x9, #15
++	bic	x9, x9, #15
++	mov	x10, x0
++	mov	x11, x7
++2:	ldp	x2, x3, [x10], #16
++	stp	x2, x3, [x11], #16
++	subs	x9, x9, #16
++	b.hi	2b
++	mov	x0, x7
++_nostash:
++
+ 	cmp	x4, x5
+ 	beq	_entry
+-	ldr	x6,  _rel_stack_size
+ 
+ _copy:
+ 	ldp	x2, x3, [x4], #16

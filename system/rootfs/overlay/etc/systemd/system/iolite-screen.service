@@ -1,0 +1,14 @@
+[Unit]
+Description=iolite screen (status + performance tabs; SHUTTING DOWN on stop)
+After=multi-user.target sshd.service
+ConditionPathExists=/dev/fb0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/iolite-ui
+ExecStopPost=/usr/local/bin/iolite-status --label "SHUTTING DOWN" --color 8a909a
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

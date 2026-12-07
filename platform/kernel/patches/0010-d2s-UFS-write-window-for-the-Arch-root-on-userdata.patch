@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Sun, 6 Dec 2026 21:59:58 +0100
+Subject: [PATCH 10/21] d2s: UFS write window for the Arch root on userdata
+
+ufshcd_core.d2s_rw_window=START,COUNT (LUN 0 logical blocks, boot-only,
+0444) lets WRITE(10)/WRITE(16) through the read-only guard when the whole
+transfer lies inside the window. Everything else stays refused: other
+partitions and LUNs, UNMAP, WRITE SAME, descriptor/attribute/flag writes.
+d2s bootargs set it to userdata (sda32): 2412544,122543104.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts |  2 +-
+ drivers/ufs/core/ufshcd.c                     | 46 +++++++++++++++++++
+ 2 files changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index 14936472d..84705e44c 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -20,7 +20,7 @@ chosen {
+ 		 * initramfs. panic=0 and d2s_wdt=0 make any failure a frozen
+ 		 * screen we can photograph instead of a silent reset.
+ 		 */
+-		bootargs = "earlycon=exynos4210,0x10440000 console=ttySAC0,115200 fbcon=map:1 rdinit=/init loglevel=4 scsi_mod.scan=manual panic=0 d2s_wdt=0 nokaslr log_buf_len=4M";
++		bootargs = "earlycon=exynos4210,0x10440000 console=ttySAC0,115200 fbcon=map:1 rdinit=/init loglevel=4 scsi_mod.scan=manual panic=0 d2s_wdt=0 nokaslr log_buf_len=4M ufshcd_core.d2s_rw_window=2412544,122543104";
+ 	};
+ 
+ 	memory@80000000 {
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index d5ed15f3d..4d8ac42bf 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -3112,10 +3112,56 @@ static bool d2s_readonly = true;
+ module_param(d2s_readonly, bool, 0444);
+ MODULE_PARM_DESC(d2s_readonly, "Refuse all commands that could modify the UFS device (default: Y)");
+ 
++/*
++ * Optional write window (boot parameter only): "START,COUNT" in logical
++ * blocks of LUN 0. WRITE(10)/WRITE(16) entirely inside it are passed even
++ * with the guard on; used for the Arch root on userdata. Everything else
++ * (other partitions, other LUNs, UNMAP, WRITE SAME, device config) stays
++ * refused.
++ */
++static char *d2s_rw_window;
++module_param(d2s_rw_window, charp, 0444);
++MODULE_PARM_DESC(d2s_rw_window, "LUN 0 block range START,COUNT that may be written (default: none)");
++
++static bool ufshcd_d2s_write_in_window(const struct scsi_cmnd *cmd)
++{
++	static u64 win_start, win_count;
++	static int parsed;	/* 0 = not yet, 1 = valid, -1 = none/invalid */
++	const u8 *c = cmd->cmnd;
++	u64 lba;
++	u32 len;
++
++	if (!parsed) {
++		parsed = -1;
++		if (d2s_rw_window &&
++		    sscanf(d2s_rw_window, "%llu,%llu", &win_start, &win_count) == 2 &&
++		    win_count && win_start + win_count > win_start)
++			parsed = 1;
++	}
++	if (parsed != 1 || cmd->device->lun != 0)
++		return false;
++	switch (c[0]) {
++	case WRITE_10:
++		lba = get_unaligned_be32(&c[2]);
++		len = get_unaligned_be16(&c[7]);
++		break;
++	case WRITE_16:
++		lba = get_unaligned_be64(&c[2]);
++		len = get_unaligned_be32(&c[10]);
++		break;
++	default:
++		return false;
++	}
++	return lba >= win_start && len <= win_count &&
++	       lba - win_start <= win_count - len;
++}
++
+ static bool ufshcd_d2s_scsi_allowed(const struct scsi_cmnd *cmd)
+ {
+ 	if (!d2s_readonly)
+ 		return true;
++	if (ufshcd_d2s_write_in_window(cmd))
++		return true;
+ 	switch (cmd->cmnd[0]) {
+ 	case TEST_UNIT_READY:
+ 	case REQUEST_SENSE:

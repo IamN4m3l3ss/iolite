@@ -1,0 +1,42 @@
+#!/bin/sh
+# iolite-snap: read-only snapshots of the iolite root (btrfs subvolume @),
+# kept in @snapshots (mounted at /.snapshots). The boot menu (flasher ->
+# Boot options) can boot one temporarily or roll back to it.
+#
+#   iolite-snap create [REASON]     snapshot / now (default reason: manual)
+#   iolite-snap list
+#   iolite-snap delete NAME
+#   iolite-snap prune REASON KEEP   keep only the newest KEEP with REASON
+#   iolite-snap pacman-hook         create pacman + prune pacman 10
+set -eu
+DIR=/.snapshots
+need() {
+	[ "$(findmnt -no FSTYPE /)" = btrfs ] || { echo "root is not btrfs" >&2; exit 1; }
+	mountpoint -q "$DIR" || { echo "$DIR is not mounted (subvol @snapshots)" >&2; exit 1; }
+}
+create() {
+	need
+	reason=$(printf '%s' "${1:-manual}" | tr -c 'a-zA-Z0-9-' '-' | cut -c1-40)
+	name=$(date +%Y%m%d-%H%M%S)-$reason
+	btrfs -q subvolume snapshot -r / "$DIR/$name"
+	echo "$name"
+}
+list() { ls -1 "$DIR" 2>/dev/null | grep -E '^[0-9]{8}-[0-9]{6}-' | sort; }
+delete() {
+	need
+	case "$1" in ''|*/*|.*) echo "bad name: $1" >&2; exit 1 ;; esac
+	btrfs -q subvolume delete "$DIR/$1"
+}
+prune() {
+	keep=$2
+	list | grep -E "^[0-9]{8}-[0-9]{6}-$1\$" | sort -r | tail -n +$((keep + 1)) |
+		while read -r n; do delete "$n"; done
+}
+case "${1:-}" in
+create) create "${2:-manual}" ;;
+list) list ;;
+delete) delete "${2:-}" ;;
+prune) prune "${2:?reason}" "${3:?keep}" ;;
+pacman-hook) create pacman >/dev/null && prune pacman 10 ;;
+*) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

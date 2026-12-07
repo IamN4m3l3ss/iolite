@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 16:29:28 +0100
+Subject: [PATCH 16/21] exynos9825-decon: make sure the frame-start IRQ is on;
+ provenance; CMA 256 MiB
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts |  6 ++++--
+ drivers/gpu/drm/tiny/exynos9825-decon.c       | 20 ++++++++++++++++++-
+ 2 files changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index 0995ef0f6..16eb219a6 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -108,12 +108,14 @@ framebuffer@ca000000 {
+ 		 * Default CMA pool, below 4 GiB: scanout buffers for the DECON
+ 		 * handover driver must be contiguous and 32-bit addressable
+ 		 * when the DPU SysMMU is in bypass (one 1440x3040 frame is
+-		 * 17 MiB; double/triple buffering plus fbdev).
++		 * 16.7 MiB: wlroots' swapchain (up to 4) + fbdev + direct
++		 * scanout of a fullscreen client's buffers). Reusable: movable
++		 * pages use it while scanout does not.
+ 		 */
+ 		linux,cma {
+ 			compatible = "shared-dma-pool";
+ 			reusable;
+-			size = <0x0a000000>;	/* 160 MiB */
++			size = <0x10000000>;	/* 256 MiB */
+ 			alloc-ranges = <0x0 0x80000000 0x3ab00000>;
+ 			linux,cma-default;
+ 		};
+diff --git a/drivers/gpu/drm/tiny/exynos9825-decon.c b/drivers/gpu/drm/tiny/exynos9825-decon.c
+index 306a9b4ee..5feaeaa55 100644
+--- a/drivers/gpu/drm/tiny/exynos9825-decon.c
++++ b/drivers/gpu/drm/tiny/exynos9825-decon.c
+@@ -19,7 +19,10 @@
+  *
+  * Based on exynos9820-decon-kms by pulpoff (linux-beyond0lte, Galaxy S10e)
+  * and its s6e3ha9 adaptation by Redminote11tech (exynos9820-mainline-android,
+- * Galaxy S10+). Register layout checked against Samsung's dpu20/cal_9820,
++ * Galaxy S10+), both GPL-2.0; ported from
++ *   github.com/Redminote11tech/exynos9820-mainline-android 3327d05bfad7
++ *   github.com/pulpoff/linux-beyond0lte                    9fe9e6211e8e
++ * without their snapshot/cold-restore, AOD and DisplayPort parts. Register layout checked against Samsung's dpu20/cal_9820,
+  * which the Note10+ uses (CONFIG_SOC_EXYNOS9820); panel constants from
+  * Samsung's s6e3ha9 "davinci2" tables (AMB675TG01).
+  *
+@@ -64,6 +67,9 @@
+ #define DECON_GLOBAL_CONTROL		0x0000
+ #define DECON_GLOBAL_RUN		(BIT(8) | BIT(4) | BIT(1) | BIT(0))
+ #define DECON_GC_IDLE_STATUS		BIT(5)
++#define DECON_INTERRUPT_ENABLE		0x0040
++#define DECON_INT_EN			BIT(0)
++#define DECON_INT_EN_FRAME_START	BIT(12)
+ #define DECON_INTERRUPT_PENDING		0x004c
+ #define DECON_INT_FRAME_START		BIT(12)
+ #define DECON_SHADOW_REG_UPDATE_REQ	0x0060
+@@ -676,6 +682,18 @@ static int decon_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	/* vblank needs DECON's frame-start interrupt (SPI 183); S-Boot should leave it on */
++	{
++		u32 en = readl(regs + DECON_INTERRUPT_ENABLE);
++		u32 need = DECON_INT_EN | DECON_INT_EN_FRAME_START;
++
++		if ((en & need) != need) {
++			drm_info(drm, "enabling frame-start interrupt (INTERRUPT_ENABLE 0x%08x)\n", en);
++			writel(DECON_INT_FRAME_START, regs + DECON_INTERRUPT_PENDING);
++			writel(en | need, regs + DECON_INTERRUPT_ENABLE);
++		}
++	}
++
+ 	drm_mode_config_reset(drm);
+ 	ret = drm_dev_register(drm, 0);
+ 	if (ret)

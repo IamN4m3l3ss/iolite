@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 16:52:15 +0100
+Subject: [PATCH 3/5] d2s: pass S-Boot's boot mode on as
+ iolite.bootmode=lpm|fwup|normal|unknown
+
+Keep the DTB S-Boot passes in x0 and read its /chosen/bootargs:
+androidboot.mode=charger means a charger powered the phone on (LPM).
+Also passes charging_mode, sec_debug.pwrsrc_rs, sec_debug.reset_reason
+and the DTB address (iolite.sboot.*).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/aarch64/start.S      |  4 ++
+ drivers/ramdisk-handler.c | 98 +++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 102 insertions(+)
+
+diff --git a/arch/aarch64/start.S b/arch/aarch64/start.S
+index cc990c8..7f8ace3 100644
+--- a/arch/aarch64/start.S
++++ b/arch/aarch64/start.S
+@@ -23,6 +23,10 @@ _stack_size:
+ .align 4
+ #endif
+ ENTRY(_start)
++	/* Keep the DTB the previous bootloader passed in x0 (S-Boot: its bootargs say LPM or not) */
++	adrp    x9, prev_fdt
++	str     x0, [x9, #:lo12:prev_fdt]
++
+ 	/* Set up the base address for the stack */
+ 	adrp    x0, _stack_end      /* Load page of the _stack_end symbol */
+ 	add     x0, x0, #:lo12:_stack_end  /* Add the offset within the page */
+diff --git a/drivers/ramdisk-handler.c b/drivers/ramdisk-handler.c
+index b38aa1d..5336f93 100644
+--- a/drivers/ramdisk-handler.c
++++ b/drivers/ramdisk-handler.c
+@@ -6,6 +6,100 @@
+ #include <drivers/ramdisk-handler.h>
+ #include <lib/debug.h>
+ #include <lib/libfdt/libfdt.h>
++#include <string.h>
++
++/* x0 at entry (start.S); .data, because .bss is cleared after it is stored */
++unsigned long prev_fdt __attribute__((section(".data"), aligned(8))) = 0;
++extern char _start[], _stack_end[];
++
++/* "key=value" token of a space-separated cmdline; copies value, returns 1 if found */
++static int cmdline_get(const char *args, int len, const char *key, char *val, int vlen)
++{
++	int klen = strlen(key), i = 0;
++
++	while (i < len && args[i]) {
++		int start = i, n = 0;
++
++		while (i < len && args[i] && args[i] != ' ')
++			i++;
++		if (i - start > klen && !strncmp(args + start, key, klen)) {
++			for (int j = start + klen; j < i && n < vlen - 1; j++)
++				val[n++] = args[j];
++			val[n] = 0;
++			return 1;
++		}
++		while (i < len && args[i] == ' ')
++			i++;
++	}
++	return 0;
++}
++
++static void cat_arg(char *dst, int size, const char *a, const char *b)
++{
++	if ((int)(strlen(dst) + strlen(a) + strlen(b)) + 1 < size) {
++		strcat(dst, (char *)a);
++		strcat(dst, (char *)b);
++	}
++}
++
++/*
++ * iolite (Galaxy Note10+): S-Boot adds androidboot.mode=charger when a charger
++ * powered the phone on (LPM boot) and nothing on a normal power-on; we replace
++ * its cmdline, so pass that on as iolite.bootmode=lpm|fwup|normal|unknown, plus
++ * its charging_mode, power-on source and reset reason for diagnosis.
++ */
++static int patch_bootmode(void *buf, int chosen)
++{
++	static char out[1024], v[64];
++	const char *old, *sargs = 0, *mode = "unknown";
++	const void *sfdt = (const void *)prev_fdt;
++	int len = 0, slen = 0;
++
++	old = fdt_getprop(buf, chosen, "bootargs", &len);
++	out[0] = 0;
++	if (old && len > 0 && len < (int)sizeof(out) - 256)
++		strcpy(out, (char *)old);
++
++	/*
++	 * Inside our own image (which we copied over at entry, and which embeds
++	 * our dtb) it would be stale or ours: then the mode stays unknown.
++	 */
++	if (prev_fdt >= 0x80000000UL && prev_fdt < 0x100000000UL && !(prev_fdt & 7) &&
++	    !(prev_fdt + 0x10000 > (unsigned long)_start && prev_fdt < (unsigned long)_stack_end) &&
++	    fdt_check_header(sfdt) == 0) {
++		int sc = fdt_path_offset(sfdt, "/chosen");
++
++		if (sc >= 0)
++			sargs = fdt_getprop(sfdt, sc, "bootargs", &slen);
++	}
++	if (sargs && slen > 0) {
++		mode = "normal";
++		if (cmdline_get(sargs, slen, "androidboot.mode=", v, sizeof(v)))
++			mode = !strcmp(v, "charger") ? "lpm" : !strcmp(v, "fwup") ? "fwup" : "other";
++	}
++	cat_arg(out, sizeof(out), " iolite.bootmode=", mode);
++	{
++		static const char hex[] = "0123456789abcdef";
++		char a[19] = "0x";
++
++		for (int k = 0; k < 16; k++)
++			a[2 + k] = hex[(prev_fdt >> (60 - 4 * k)) & 15];
++		a[18] = 0;
++		cat_arg(out, sizeof(out), " iolite.sboot.fdt=", a);
++	}
++	if (sargs && slen > 0) {
++		if (cmdline_get(sargs, slen, "androidboot.mode=", v, sizeof(v)))
++			cat_arg(out, sizeof(out), " iolite.sboot.mode=", v);
++		if (cmdline_get(sargs, slen, "charging_mode=", v, sizeof(v)))
++			cat_arg(out, sizeof(out), " iolite.sboot.charging_mode=", v);
++		if (cmdline_get(sargs, slen, "sec_debug.pwrsrc_rs=", v, sizeof(v)))
++			cat_arg(out, sizeof(out), " iolite.sboot.pwrsrc=", v);
++		if (cmdline_get(sargs, slen, "sec_debug.reset_reason=", v, sizeof(v)))
++			cat_arg(out, sizeof(out), " iolite.sboot.reset_reason=", v);
++	}
++	printk(KERN_INFO, "boot mode: %s (S-Boot dtb 0x%lx)\n", mode, prev_fdt);
++	return fdt_setprop_string(buf, chosen, "bootargs", out);
++}
+ 
+ int ramdisk_handler_patch_dtb(const void *fdt, void *buf, int bufsize)
+ {
+@@ -51,5 +145,9 @@ int ramdisk_handler_patch_dtb(const void *fdt, void *buf, int bufsize)
+ 		return ret;
+ 	}
+ 
++	ret = patch_bootmode(buf, dtb_chosen_offset);
++	if (ret < 0)
++		printk(KERN_ERR, "failed to add the boot mode: %s\n", fdt_strerror(ret));	/* not fatal */
++
+ 	return 0;
+ }

@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Sun, 6 Dec 2026 17:51:39 +0100
+Subject: [PATCH 06/21] panfrost: program GPU_COHERENCY_ENABLE; d2s: real G3D
+ clock at 400 MHz
+
+COHERENCY_ENABLE resets to ACE-Lite on Exynos 9825 and panfrost never
+wrote the selected (NONE) value: every job hung with SHAREABILITY_FAULT.
+The GPU ran at 800 MHz from the G3D switch clock on the bootloader's
+voltage, returning garbage; 400 MHz runs glmark2 (score 563 @1440x3040).
+Also panfrost.transparent_hugepage=0 in bootargs (test, no effect).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts |  2 +-
+ arch/arm64/boot/dts/exynos/exynos9825.dtsi    | 21 +++++++++----------
+ drivers/gpu/drm/panfrost/panfrost_gpu.c       | 17 +++++++++++++++
+ 3 files changed, 28 insertions(+), 12 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index 4620ec788..d09cc62ac 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -20,7 +20,7 @@ chosen {
+ 		 * initramfs. panic=0 and d2s_wdt=0 make any failure a frozen
+ 		 * screen we can photograph instead of a silent reset.
+ 		 */
+-		bootargs = "earlycon=exynos4210,0x10440000 console=ttySAC0,115200 fbcon=map:1 rdinit=/init loglevel=4 initcall_blacklist=exynos_ufs_pltform_init panic=0 d2s_wdt=0 nokaslr log_buf_len=4M";
++		bootargs = "earlycon=exynos4210,0x10440000 console=ttySAC0,115200 fbcon=map:1 rdinit=/init loglevel=4 initcall_blacklist=exynos_ufs_pltform_init panfrost.transparent_hugepage=0 panic=0 d2s_wdt=0 nokaslr log_buf_len=4M";
+ 	};
+ 
+ 	memory@80000000 {
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825.dtsi b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+index ccbfa9d3d..df1c85b1d 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+@@ -122,12 +122,6 @@ hsi2c10_clock: clock-hsi2c10 {
+ 		clock-frequency = <200000000>;
+ 	};
+ 
+-	gpu_clock: clock-gpu {
+-		compatible = "fixed-clock";
+-		#clock-cells = <0>;
+-		clock-frequency = <455000000>;
+-	};
+-
+ 	pmu-a55 {
+ 		compatible = "arm,armv8-pmuv3";
+ 		interrupts = <GIC_SPI 141 IRQ_TYPE_LEVEL_HIGH>,
+@@ -527,12 +521,17 @@ gpu: gpu@18500000 {
+ 				     <GIC_SPI 289 IRQ_TYPE_LEVEL_HIGH>;
+ 			interrupt-names = "job", "mmu", "gpu";
+ 			/*
+-			 * The real GPU clock is routed and enabled by the
+-			 * pd-embedded_g3d power domain driver (PLL_SHARED2 G3D
+-			 * switch path); this fixed clock only provides panfrost
+-			 * with a rate handle.  PLL_G3D DVFS comes later.
++			 * GPU core clock: PLL_SHARED2 (800 MHz) -> G3D switch
++			 * divider; the pd-embedded_g3d driver routes and gates it.
++			 * Nothing manages the G3D supply yet, and at 800 MHz on
++			 * the bootloader's voltage every job returns garbage
++			 * (random faults, INSTR_INVALID_ENC). 400 MHz is below
++			 * the stock 433 MHz DVFS step and runs clean. PLL_G3D
++			 * DVFS + the S2MPS19 G3D buck come later.
+ 			 */
+-			clocks = <&gpu_clock>;
++			clocks = <&cmu_top CLK_DOUT_CMU_G3D_SWITCH>;
++			assigned-clocks = <&cmu_top CLK_DOUT_CMU_G3D_SWITCH>;
++			assigned-clock-rates = <400000000>;
+ 			power-domains = <&pd_embedded_g3d>;
+ 		};
+ 
+diff --git a/drivers/gpu/drm/panfrost/panfrost_gpu.c b/drivers/gpu/drm/panfrost/panfrost_gpu.c
+index 7d555e63e..dffa6f070 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_gpu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_gpu.c
+@@ -118,6 +118,23 @@ static void panfrost_gpu_init_quirks(struct panfrost_device *pfdev)
+ {
+ 	u32 quirks = 0;
+ 
++	/*
++	 * Tell the GPU which coherency protocol the system provides. kbase
++	 * programs this after every reset; without it the GPU keeps its reset
++	 * default and, on a non-coherent system like Exynos 9825, issues
++	 * shareable transactions the interconnect rejects (SHAREABILITY_FAULT).
++	 */
++	if (panfrost_has_hw_feature(pfdev, HW_FEATURE_COHERENCY_REG)) {
++		u32 old = gpu_read(pfdev, GPU_COHERENCY_ENABLE);
++
++		gpu_write(pfdev, GPU_COHERENCY_ENABLE,
++			  pfdev->features.selected_coherency);
++		dev_info_once(pfdev->base.dev,
++			      "coherency: features %#x, reset value %u, set %u\n",
++			      pfdev->features.coherency_features, old,
++			      pfdev->features.selected_coherency);
++	}
++
+ 	if (panfrost_has_hw_issue(pfdev, HW_ISSUE_8443) ||
+ 	    panfrost_has_hw_issue(pfdev, HW_ISSUE_11035))
+ 		quirks |= SC_LS_PAUSEBUFFER_DISABLE;

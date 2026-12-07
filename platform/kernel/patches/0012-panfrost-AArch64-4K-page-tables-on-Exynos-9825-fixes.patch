@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Sun, 6 Dec 2026 23:28:25 +0100
+Subject: [PATCH 12/21] panfrost: AArch64 4K page tables on Exynos 9825 (fixes
+ G76 r0p0 job faults)
+
+With the legacy Mali LPAE page-table format the Mali-G76 MP12 r0p0 in the
+Exynos 9825 hits random DATA_INVALID_FAULT, INSTR_INVALID_ENC and page faults
+at bogus VAs in render-to-texture workloads (glmark2 terrain/refract/desktop:
+117 faults in 6 runs). Arm's kbase always programs AS_TRANSCFG AARCH64_4K on
+this GPU; doing the same via GPU_QUIRK_FORCE_AARCH64_PGTABLE gives 0 faults in
+11 runs and a clean full glmark2 run.
+
+Also add d2s_aarch64_pt (runtime, new contexts) to force the format on other
+compatibles, and log the context's TRANSCFG/MEMATTR once.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/panfrost/panfrost_drv.c | 14 ++++++++++++++
+ drivers/gpu/drm/panfrost/panfrost_mmu.c | 10 +++++++++-
+ 2 files changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_drv.c b/drivers/gpu/drm/panfrost/panfrost_drv.c
+index 784e36d72..d56c8b5ed 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ -1143,6 +1143,19 @@ static const struct panfrost_compatible mediatek_mt8192_data = {
+ 	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
+ };
+ 
++/*
++ * Exynos 9820/9825 Mali-G76 MP12 r0p0: with the legacy Mali LPAE page-table
++ * format, render-to-texture workloads get random DATA_INVALID_FAULT,
++ * INSTR_INVALID_ENC and page faults at bogus VAs (117 faults in 6 glmark2
++ * runs); with AArch64 4K tables, as Arm's kbase always uses, none in 11.
++ */
++static const struct panfrost_compatible exynos9825_data = {
++	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
++	.supply_names = default_supplies,
++	.num_pm_domains = 1,
++	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
++};
++
+ static const struct panfrost_compatible mediatek_mt8370_data = {
+ 	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
+ 	.supply_names = default_supplies,
+@@ -1171,6 +1184,7 @@ static const struct of_device_id dt_match[] = {
+ 	{ .compatible = "arm,mali-t880", .data = &default_data, },
+ 	{ .compatible = "arm,mali-bifrost", .data = &default_data, },
+ 	{ .compatible = "arm,mali-valhall-jm", .data = &default_data, },
++	{ .compatible = "samsung,exynos9825-mali", .data = &exynos9825_data },
+ 	{ .compatible = "mediatek,mt8183-mali", .data = &mediatek_mt8183_data },
+ 	{ .compatible = "mediatek,mt8183b-mali", .data = &mediatek_mt8183_b_data },
+ 	{ .compatible = "mediatek,mt8186-mali", .data = &mediatek_mt8186_data },
+diff --git a/drivers/gpu/drm/panfrost/panfrost_mmu.c b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+index 823acfa4d..fd8916a57 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_mmu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_mmu.c
+@@ -34,6 +34,9 @@ MODULE_PARM_DESC(d2s_ptw_nc, "d2s: uncached page-table walks for new contexts");
+ static bool d2s_flush_mem;
+ module_param(d2s_flush_mem, bool, 0644);
+ MODULE_PARM_DESC(d2s_flush_mem, "d2s: use AS_COMMAND_FLUSH_MEM after map/unmap");
++static bool d2s_aarch64_pt;
++module_param(d2s_aarch64_pt, bool, 0644);
++MODULE_PARM_DESC(d2s_aarch64_pt, "d2s: AArch64 4K page tables (as kbase) for new contexts instead of legacy Mali LPAE");
+ static bool d2s_gpu_nocache;
+ module_param(d2s_gpu_nocache, bool, 0644);
+ MODULE_PARM_DESC(d2s_gpu_nocache, "d2s: map new BOs non-cacheable for the GPU");
+@@ -798,7 +801,8 @@ struct panfrost_mmu *panfrost_mmu_ctx_create(struct panfrost_device *pfdev)
+ 	enum io_pgtable_fmt fmt;
+ 	int ret;
+ 
+-	if (pfdev->comp->gpu_quirks & BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE)) {
++	if ((pfdev->comp->gpu_quirks & BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE)) ||
++	    d2s_aarch64_pt) {
+ 		if (!panfrost_has_hw_feature(pfdev, HW_FEATURE_AARCH64_MMU)) {
+ 			dev_err_once(pfdev->base.dev,
+ 				     "AARCH64_4K page table not supported\n");
+@@ -841,6 +845,10 @@ struct panfrost_mmu *panfrost_mmu_ctx_create(struct panfrost_device *pfdev)
+ 	ret = panfrost_mmu_cfg_init(mmu, fmt);
+ 	if (ret)
+ 		goto err_free_io_pgtable;
++	if (fmt == ARM_64_LPAE_S1)
++		dev_info_once(pfdev->base.dev, "ctx pgtable %s transcfg %#llx memattr %#llx\n",
++		fmt == ARM_64_LPAE_S1 ? "aarch64-4k" : "mali-lpae",
++		mmu->cfg.transcfg, mmu->cfg.memattr);
+ 
+ 	kref_init(&mmu->refcount);
+ 

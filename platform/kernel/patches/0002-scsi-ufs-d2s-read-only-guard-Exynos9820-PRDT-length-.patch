@@ -1,0 +1,229 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Sat, 5 Dec 2026 17:47:54 +0100
+Subject: [PATCH 02/21] scsi: ufs: d2s read-only guard + Exynos9820 PRDT length
+ fix; enable UFS
+
+- Apply Laurence's PRDT length fix (note10-mainline
+  kernel/patches/0001, patch-id cff09f65): with FMP the PRD stride is
+  128 bytes but the controller length field stays 16*N+16, as in
+  Samsung's 4.14 driver.
+- Add ufshcd.d2s_readonly (default Y): only read-only SCSI opcodes
+  pass queuecommand (others complete with DATA PROTECT/WRITE
+  PROTECTED); descriptor writes, flag changes other than fDeviceInit
+  and attribute writes other than wExceptionEventControl are refused.
+  The Note10+ UFS holds the bootloader LUNs and RPMB.
+- Re-enable ufs_0 / ufs_0_phy in the d2s DT.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts |   5 +-
+ drivers/ufs/core/ufshcd.c                     | 100 +++++++++++++++++-
+ drivers/ufs/host/ufs-exynos.c                 |   4 +-
+ include/ufs/ufshcd.h                          |   5 +-
+ 4 files changed, 103 insertions(+), 11 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index 92859a5ec..a5c7aade7 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -198,11 +198,12 @@ &serial_0 {
+ };
+ 
+ &ufs_0_phy {
+-	status = "disabled"; /* bring-up: never touch UFS */
++	status = "okay";
+ };
+ 
+ &ufs_0 {
+-	status = "disabled"; /* bring-up: never touch UFS */
++	/* read-only bring-up: writes refused by ufshcd.d2s_readonly (default Y) */
++	status = "okay";
+ };
+ 
+ &usbdrd_phy {
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index c155cf556..5ef8500a4 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -632,10 +632,13 @@ static void ufshcd_print_tr(struct ufs_hba *hba, struct scsi_cmnd *cmd,
+ 	prdt_length = le16_to_cpu(
+ 		lrbp->utr_descriptor_ptr->prd_table_length);
+ 	if (hba->quirks & UFSHCD_QUIRK_PRDT_BYTE_GRAN) {
+-		if (prdt_length &&
+-		    hba->quirks & UFSHCD_QUIRK_PRDT_LEN_INCLUDES_HEADER)
+-			prdt_length -= sizeof(struct ufshcd_sg_entry);
+-		prdt_length /= ufshcd_sg_entry_size(hba);
++		if (hba->quirks & UFSHCD_QUIRK_PRDT_LEN_INCLUDES_HEADER) {
++			if (prdt_length)
++				prdt_length -= sizeof(struct ufshcd_sg_entry);
++			prdt_length /= sizeof(struct ufshcd_sg_entry);
++		} else {
++			prdt_length /= ufshcd_sg_entry_size(hba);
++		}
+ 	}
+ 
+ 	dev_err(hba->dev,
+@@ -2724,8 +2727,13 @@ static void ufshcd_sgl_to_prdt(struct ufs_hba *hba, struct ufshcd_lrb *lrbp, int
+ 	if (sg_entries) {
+ 
+ 		if (hba->quirks & UFSHCD_QUIRK_PRDT_BYTE_GRAN) {
+-			size_t prdt_length = sg_entries * ufshcd_sg_entry_size(hba);
++			size_t prdt_entry_size = ufshcd_sg_entry_size(hba);
++			size_t prdt_length;
+ 
++			if (hba->quirks & UFSHCD_QUIRK_PRDT_LEN_INCLUDES_HEADER)
++				prdt_entry_size = sizeof(struct ufshcd_sg_entry);
++
++			prdt_length = sg_entries * prdt_entry_size;
+ 			if (hba->quirks & UFSHCD_QUIRK_PRDT_LEN_INCLUDES_HEADER)
+ 				prdt_length += sizeof(struct ufshcd_sg_entry);
+ 			lrbp->utr_descriptor_ptr->prd_table_length =
+@@ -3071,6 +3079,71 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
+ 	return 0;
+ }
+ 
++/*
++ * d2s bring-up write guard. While UFS reads are being proven on the Note10+
++ * (whose UFS also holds the bootloader LUNs and RPMB), refuse everything that
++ * could change the device: only an allow-list of read-only SCSI opcodes is
++ * passed through, descriptor writes are refused, attribute writes are refused
++ * except wExceptionEventControl, and flag changes are refused except
++ * fDeviceInit (needed to bring the device up). Lift with ufshcd.d2s_readonly=0.
++ */
++static bool d2s_readonly = true;
++module_param(d2s_readonly, bool, 0444);
++MODULE_PARM_DESC(d2s_readonly, "Refuse all commands that could modify the UFS device (default: Y)");
++
++static bool ufshcd_d2s_scsi_allowed(const struct scsi_cmnd *cmd)
++{
++	if (!d2s_readonly)
++		return true;
++	switch (cmd->cmnd[0]) {
++	case TEST_UNIT_READY:
++	case REQUEST_SENSE:
++	case INQUIRY:
++	case MODE_SENSE:
++	case MODE_SENSE_10:
++	case READ_CAPACITY:
++	case SERVICE_ACTION_IN_16:	/* READ CAPACITY(16) */
++	case READ_6:
++	case READ_10:
++	case READ_16:
++	case REPORT_LUNS:
++	case START_STOP:		/* device power mode, not data */
++	case SYNCHRONIZE_CACHE:		/* nothing to flush: no writes passed */
++	case SYNCHRONIZE_CACHE_16:
++		return true;
++	default:
++		return false;
++	}
++}
++
++static bool ufshcd_d2s_query_allowed(struct ufs_hba *hba, enum query_opcode op,
++				     u8 idn)
++{
++	bool ok;
++
++	if (!d2s_readonly)
++		return true;
++	switch (op) {
++	case UPIU_QUERY_OPCODE_READ_DESC:
++	case UPIU_QUERY_OPCODE_READ_ATTR:
++	case UPIU_QUERY_OPCODE_READ_FLAG:
++		return true;
++	case UPIU_QUERY_OPCODE_WRITE_ATTR:
++		ok = idn == QUERY_ATTR_IDN_EE_CONTROL;
++		break;
++	case UPIU_QUERY_OPCODE_SET_FLAG:
++		ok = idn == QUERY_FLAG_IDN_FDEVICEINIT;
++		break;
++	default:	/* WRITE_DESC, CLEAR/TOGGLE_FLAG, anything new */
++		ok = false;
++		break;
++	}
++	if (!ok)
++		dev_warn_ratelimited(hba->dev, "d2s_readonly: refused query op 0x%x idn 0x%x\n",
++				     op, idn);
++	return ok;
++}
++
+ /**
+  * ufshcd_queuecommand - main entry point for SCSI requests
+  * @host: SCSI host pointer
+@@ -3086,6 +3159,14 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
+ 	int err = 0;
+ 	struct ufs_hw_queue *hwq = NULL;
+ 
++	if (!ufshcd_d2s_scsi_allowed(cmd)) {
++		dev_warn_ratelimited(hba->dev, "d2s_readonly: refused SCSI op 0x%02x on lun %llu\n",
++				     cmd->cmnd[0], cmd->device->lun);
++		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0x00); /* WRITE PROTECTED */
++		scsi_done(cmd);
++		return 0;
++	}
++
+ 	switch (hba->ufshcd_state) {
+ 	case UFSHCD_STATE_OPERATIONAL:
+ 		break;
+@@ -3466,6 +3547,9 @@ int ufshcd_query_flag(struct ufs_hba *hba, enum query_opcode opcode,
+ 
+ 	BUG_ON(!hba);
+ 
++	if (!ufshcd_d2s_query_allowed(hba, opcode, idn))
++		return -EPERM;
++
+ 	ufshcd_dev_man_lock(hba);
+ 
+ 	ufshcd_init_query(hba, &request, &response, opcode, idn, index,
+@@ -3540,6 +3624,9 @@ int ufshcd_query_attr(struct ufs_hba *hba, enum query_opcode opcode,
+ 		return -EINVAL;
+ 	}
+ 
++	if (!ufshcd_d2s_query_allowed(hba, opcode, idn))
++		return -EPERM;
++
+ 	ufshcd_dev_man_lock(hba);
+ 
+ 	ufshcd_init_query(hba, &request, &response, opcode, idn, index,
+@@ -3694,6 +3781,9 @@ static int __ufshcd_query_descriptor(struct ufs_hba *hba,
+ 		return -EINVAL;
+ 	}
+ 
++	if (!ufshcd_d2s_query_allowed(hba, opcode, idn))
++		return -EPERM;
++
+ 	if (*buf_len < QUERY_DESC_MIN_SIZE || *buf_len > QUERY_DESC_MAX_SIZE) {
+ 		dev_err(hba->dev, "%s: descriptor buffer size (%d) is out of range\n",
+ 				__func__, *buf_len);
+diff --git a/drivers/ufs/host/ufs-exynos.c b/drivers/ufs/host/ufs-exynos.c
+index c5898edbc..93256a643 100644
+--- a/drivers/ufs/host/ufs-exynos.c
++++ b/drivers/ufs/host/ufs-exynos.c
+@@ -2846,8 +2846,8 @@ static const struct exynos_ufs_drv_data exynos9820_ufs_drvs = {
+ 	 * d2s bring-up quirk catalog (exynos9825, SM-N975F).  Each entry
+ 	 * masks a failure mode observed with this UFS PHY/HCI:
+ 	 *  - PRDT_BYTE_GRAN:          PRDT size field is in bytes, not 32B units
+-	 *  - PRDT_LEN_INCLUDES_HEADER: Exynos9820 requires an extra 16 bytes in
+-	 *                              the byte-granular PRDT length
++	 *  - PRDT_LEN_INCLUDES_HEADER: Exynos9820 encodes PRDT length as
++	 *                              16 bytes per SG plus an extra 16 bytes
+ 	 *  - SKIP_RESET_INTR_AGGR:    controller rejects SW reset of the
+ 	 *                             interrupt aggregation timer/counter
+ 	 *  - BROKEN_REQ_LIST_CLR:     transfer/task request list clear bit
+diff --git a/include/ufs/ufshcd.h b/include/ufs/ufshcd.h
+index 92f3410b7..2cc471e3c 100644
+--- a/include/ufs/ufshcd.h
++++ b/include/ufs/ufshcd.h
+@@ -727,8 +727,9 @@ enum ufshcd_quirks {
+ 
+ 	/*
+ 	 * This quirk needs to be enabled if the host controller expects the
+-	 * byte-granular PRDT length to include one standard 16-byte PRD entry
+-	 * in addition to the actual table size.
++	 * byte-granular PRDT length to be based on standard 16-byte PRD entries
++	 * and include one additional standard PRD entry, even when the driver
++	 * uses a larger variant-specific PRD stride.
+ 	 */
+ 	UFSHCD_QUIRK_PRDT_LEN_INCLUDES_HEADER		= 1 << 14,
+ 

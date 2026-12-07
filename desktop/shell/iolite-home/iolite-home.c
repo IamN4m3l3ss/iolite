@@ -46,7 +46,7 @@
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
-#include "../third_party/stb_truetype.h"
+#include "../../../third_party/stb_truetype.h"
 
 #define C_BG     0x0c0d10	/* same as the compositor background */
 #define C_FG     0xe9e6df

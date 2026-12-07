@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""iolite status screen: renders READY (or a given label) with live system
+info into /dev/fb0. Same layout as d2s/splash/make-splash.py.
+
+usage: iolite-status [--label READY] [--loop SECONDS]"""
+import argparse, os, platform, socket, struct, time
+from PIL import Image, ImageDraw, ImageFont
+
+W, H = 1440, 3040
+VIOLET = (0x7b, 0x6c, 0xf0)
+FG, INFO, FOOT = (0xe9, 0xe6, 0xdf), (0x8a, 0x90, 0x9a), (0x5a, 0x60, 0x6a)
+SANS = "/usr/share/fonts/TTF/DejaVuSans.ttf"
+BOLD = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
+MONO = "/usr/share/fonts/TTF/DejaVuSansMono.ttf"
+
+
+def read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def release():
+    r = {}
+    for line in read("/etc/iolite-release").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            r[k] = v.strip('"')
+    return r
+
+
+def root_source():
+    for line in read("/proc/mounts").splitlines():
+        dev, mnt = line.split()[:2]
+        if mnt == "/":
+            if "nbd" in dev:
+                return "nbd from pc 172.16.42.2"
+            if dev.startswith("/dev/sda"):
+                return "phone ufs (userdata, %s)" % dev[5:]
+            return dev
+    return "?"
+
+
+def info_lines():
+    rel = platform.release()
+    r = release()
+    osname = "arch linux arm"
+    for line in read("/etc/os-release").splitlines():
+        if line.startswith("PRETTY_NAME="):
+            osname = line.split("=", 1)[1].strip('"').lower()
+    mem = {l.split(":")[0]: int(l.split()[1]) for l in read("/proc/meminfo").splitlines() if l.split()[1:2]}
+    total = mem.get("MemTotal", 0) / 1048576
+    used = (mem.get("MemTotal", 0) - mem.get("MemAvailable", 0)) / 1048576
+    gpu = "no gpu"
+    for card in sorted(os.listdir("/sys/class/drm")) if os.path.isdir("/sys/class/drm") else []:
+        drv = os.path.basename(os.path.realpath(f"/sys/class/drm/{card}/device/driver"))
+        if drv == "panfrost":
+            gpu = "mali-g76 mc12 (panfrost)"
+    up = float(read("/proc/uptime", "0").split()[0])
+    upt = f"{int(up // 3600)}h {int(up % 3600 // 60)}m" if up >= 3600 else f"{int(up // 60)}m {int(up % 60)}s"
+    temp = read("/sys/class/thermal/thermal_zone0/temp")
+    temp = f" · {int(temp) / 1000:.0f}°C" if temp.isdigit() else ""
+    return [
+        f"iolite {r.get('IOLITE_VERSION', '?')} · {r.get('IOLITE_BUILD', '?')}",
+        f"linux {rel}",
+        osname,
+        f"{os.cpu_count()} cpu · {used:.1f}/{total:.1f} GiB{temp}",
+        gpu,
+        f"root: {root_source()}",
+        f"usb 172.16.42.1 · {socket.gethostname()}",
+        f"up {upt}",
+    ]
+
+
+def ring(img, cx, cy, r, w, color, ss=4):
+    """Antialiased ring via supersampling."""
+    size = 2 * (r + w)
+    big = Image.new("L", (size * ss, size * ss), 0)
+    d = ImageDraw.Draw(big)
+    c = size * ss // 2
+    d.ellipse([c - (r + w // 2) * ss, c - (r + w // 2) * ss, c + (r + w // 2) * ss, c + (r + w // 2) * ss],
+              outline=255, width=w * ss)
+    mask = big.resize((size, size), Image.LANCZOS)
+    img.paste(Image.new("RGB", (size, size), color), (cx - size // 2, cy - size // 2), mask)
+
+
+def spaced(d, y, text, font, fill, spacing):
+    widths = [d.textlength(ch, font=font) for ch in text]
+    x = (W - (sum(widths) + spacing * (len(text) - 1))) / 2
+    for ch, wd in zip(text, widths):
+        d.text((x, y), ch, font=font, fill=fill, anchor="ls")
+        x += wd + spacing
+
+
+def render(label, color):
+    img = Image.new("RGB", (W, H), (0, 0, 0))
+    ring(img, W // 2, 1030, 118, 26, VIOLET)
+    d = ImageDraw.Draw(img)
+    spaced(d, 1330, "iolite", ImageFont.truetype(SANS, 112), FG, 10)
+    spaced(d, 1560, label, ImageFont.truetype(BOLD, 72), color, 22)
+    mono = ImageFont.truetype(MONO, 44)
+    for i, line in enumerate(info_lines()):
+        d.text((W // 2, 1760 + i * 76), line, font=mono, fill=INFO, anchor="ms")
+    return img
+
+
+def show(img):
+    """simpledrm's fbdev only reaches the panel after a pan-display call, so
+    hand the raw frame to fbsplash (mmap + FBIOPAN_DISPLAY)."""
+    import subprocess, tempfile
+    with tempfile.NamedTemporaryFile(suffix=".bgra", dir="/run") as f:
+        f.write(img.convert("RGBA").tobytes("raw", "BGRA"))
+        f.flush()
+        subprocess.run(["/usr/local/bin/fbsplash", f.name, "--exit"],
+                       stdout=subprocess.DEVNULL, check=False)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--label", default="READY")
+    ap.add_argument("--color", default="7b6cf0")
+    ap.add_argument("--loop", type=int, default=0)
+    a = ap.parse_args()
+    color = tuple(int(a.color[i:i + 2], 16) for i in (0, 2, 4))
+    while True:
+        show(render(a.label, color))
+        if not a.loop:
+            break
+        time.sleep(a.loop)
+
+
+if __name__ == "__main__":
+    main()

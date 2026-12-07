@@ -1,0 +1,8 @@
+# build output lives outside the repo (../build); keep stray local builds out too
+build/
+*.o
+__pycache__/
+# meson build dirs
+desktop/build/
+# local setting (timezone), not published; rootfs builds still use the file
+system/rootfs/overlay/etc/localtime

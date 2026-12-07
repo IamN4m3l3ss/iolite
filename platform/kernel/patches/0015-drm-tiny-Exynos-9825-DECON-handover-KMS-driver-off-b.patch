@@ -1,0 +1,859 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 16:26:33 +0100
+Subject: [PATCH 15/21] drm/tiny: Exynos 9825 DECON handover KMS driver (off by
+ default)
+
+Takes over the display pipeline S-Boot leaves running (DECON0 -> GF0
+IDMA -> DSIM0 -> s6e3ha9 command-mode panel): zero-copy page flips
+through the IDMA base address, TE frame-start vblank, panel self-refresh,
+and AOR brightness / display on-off over DSIM0. Based on pulpoff's
+exynos9820-decon-kms (S10e) and Redminote11tech's s6e3ha9 adaptation
+(S10+); registers checked against Samsung's dpu20/cal_9820, panel
+constants from the s6e3ha9 davinci2 (AMB675TG01) tables.
+
+Probe refuses unless exynos9825_decon.enable=1, and checks the boot
+pipeline before evicting simpledrm, so a normal boot is unchanged.
+DT: the handover node and a 160 MiB default CMA pool below 4 GiB.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts |  31 +
+ drivers/gpu/drm/tiny/Kconfig                  |  15 +
+ drivers/gpu/drm/tiny/Makefile                 |   1 +
+ drivers/gpu/drm/tiny/exynos9825-decon.c       | 739 ++++++++++++++++++
+ 4 files changed, 786 insertions(+)
+ create mode 100644 drivers/gpu/drm/tiny/exynos9825-decon.c
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index 84705e44c..0995ef0f6 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -104,6 +104,20 @@ framebuffer@ca000000 {
+ 		sec_rdx_bootdev@880000000 { reg = <0x8 0x80000000 0xad00000>; no-map; };
+ 		el2_earlymem@afc800000 { reg = <0xa 0xfc800000 0x3800000>; no-map; };
+ 
++		/*
++		 * Default CMA pool, below 4 GiB: scanout buffers for the DECON
++		 * handover driver must be contiguous and 32-bit addressable
++		 * when the DPU SysMMU is in bypass (one 1440x3040 frame is
++		 * 17 MiB; double/triple buffering plus fbdev).
++		 */
++		linux,cma {
++			compatible = "shared-dma-pool";
++			reusable;
++			size = <0x0a000000>;	/* 160 MiB */
++			alloc-ranges = <0x0 0x80000000 0x3ab00000>;
++			linux,cma-default;
++		};
++
+ 		ramoops@fd910000 {
+ 			compatible = "ramoops";
+ 			reg = <0x0 0xfd910000 0x200000>;
+@@ -129,6 +143,23 @@ usb_vdd10: regulator-usb-vdd10 {
+ 		regulator-max-microvolt = <1000000>;
+ 	};
+ 
++	/*
++	 * S-Boot's running pipeline (DECON0 -> GF0 IDMA -> DSIM0 -> s6e3ha9),
++	 * taken over by drivers/gpu/drm/tiny/exynos9825-decon.c when its
++	 * "enable" parameter is set; until then the simple-framebuffer below
++	 * (simpledrm) drives the panel.
++	 */
++	display-controller@19030000 {
++		compatible = "samsung,exynos9825-decon-handover";
++		reg = <0x0 0x19030000 0x10000>,
++		      <0x0 0x19071000 0x1000>,
++		      <0x0 0x19080000 0x300>;
++		reg-names = "decon", "idma-gf0", "dsim";
++		interrupts = <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH>;
++		width-mm = <71>;
++		height-mm = <151>;
++	};
++
+ 	framebuffer: framebuffer@ca000000 {
+ 		compatible = "simple-framebuffer";
+ 		reg = <0x0 0xca000000 0x10b3000>;
+diff --git a/drivers/gpu/drm/tiny/Kconfig b/drivers/gpu/drm/tiny/Kconfig
+index f0e72d4b6..863ccc20c 100644
+--- a/drivers/gpu/drm/tiny/Kconfig
++++ b/drivers/gpu/drm/tiny/Kconfig
+@@ -56,6 +56,21 @@ config DRM_CIRRUS_QEMU
+ 	   - qxl (DRM_QXL, qemu -vga qxl, works best with spice)
+ 	   - virtio (DRM_VIRTIO_GPU), qemu -vga virtio)
+ 
++config DRM_EXYNOS9825_DECON
++	tristate "Exynos 9825 DECON handover (Galaxy Note10+)"
++	depends on DRM && OF && (ARCH_EXYNOS || COMPILE_TEST)
++	depends on BACKLIGHT_CLASS_DEVICE
++	select DRM_CLIENT_SELECTION
++	select DRM_GEM_DMA_HELPER
++	select DRM_KMS_HELPER
++	help
++	  KMS driver for the display pipeline S-Boot leaves running on the
++	  Exynos 9825 (DECON0, GF0 IDMA, DSIM0, s6e3ha9 command-mode panel):
++	  zero-copy page flips, TE vblank, panel brightness and on/off. It
++	  takes the panel over from simpledrm when loaded.
++
++	  If M is selected the module will be called exynos9825-decon.
++
+ config DRM_GM12U320
+ 	tristate "GM12U320 driver for USB projectors"
+ 	depends on DRM && USB && MMU
+diff --git a/drivers/gpu/drm/tiny/Makefile b/drivers/gpu/drm/tiny/Makefile
+index 48d30bf61..5c1bb2edd 100644
+--- a/drivers/gpu/drm/tiny/Makefile
++++ b/drivers/gpu/drm/tiny/Makefile
+@@ -4,6 +4,7 @@ obj-$(CONFIG_DRM_APPLETBDRM)		+= appletbdrm.o
+ obj-$(CONFIG_DRM_ARCPGU)		+= arcpgu.o
+ obj-$(CONFIG_DRM_BOCHS)			+= bochs.o
+ obj-$(CONFIG_DRM_CIRRUS_QEMU)		+= cirrus-qemu.o
++obj-$(CONFIG_DRM_EXYNOS9825_DECON)	+= exynos9825-decon.o
+ obj-$(CONFIG_DRM_GM12U320)		+= gm12u320.o
+ obj-$(CONFIG_DRM_PANEL_MIPI_DBI)	+= panel-mipi-dbi.o
+ obj-$(CONFIG_DRM_PIXPAPER)              += pixpaper.o
+diff --git a/drivers/gpu/drm/tiny/exynos9825-decon.c b/drivers/gpu/drm/tiny/exynos9825-decon.c
+new file mode 100644
+index 000000000..306a9b4ee
+--- /dev/null
++++ b/drivers/gpu/drm/tiny/exynos9825-decon.c
+@@ -0,0 +1,739 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Exynos 9825 (Galaxy Note10+, d2s) DECON "handover" KMS driver.
++ *
++ * S-Boot leaves the display pipeline running: DECON_F (DECON0) fetches one
++ * window through the GF0 IDMA and sends it over DSIM0 to the s6e3ha9 panel,
++ * which runs in MIPI command mode with a hardware TE trigger. This driver
++ * does not initialise any of it (no clocks, PHY, regulators or panel init):
++ * it keeps that pipeline and turns it into a KMS device.
++ *
++ *  - page flips: write the new buffer's address into the GF0 IDMA and
++ *    request a shadow update (zero copy, no CPU blit like simpledrm)
++ *  - vblank: DECON's frame-start interrupt (one per panel TE, 60 Hz)
++ *  - panel self-refresh: the TE trigger is masked while nothing changes
++ *  - brightness / on-off: DCS packets over DSIM0 (AOR register 0xB1)
++ *
++ * Every probe check runs before simpledrm is evicted, so a pipeline this
++ * driver does not understand leaves the boot framebuffer working.
++ *
++ * Based on exynos9820-decon-kms by pulpoff (linux-beyond0lte, Galaxy S10e)
++ * and its s6e3ha9 adaptation by Redminote11tech (exynos9820-mainline-android,
++ * Galaxy S10+). Register layout checked against Samsung's dpu20/cal_9820,
++ * which the Note10+ uses (CONFIG_SOC_EXYNOS9820); panel constants from
++ * Samsung's s6e3ha9 "davinci2" tables (AMB675TG01).
++ *
++ * Panel commands sent: level-1/2 keys (9F/F0), AOR (B1), gamma update (F7 03),
++ * display on/off (29/28). Nothing else: never the panel's flash (POC) or
++ * factory (MCD) commands, never HBM.
++ */
++
++#include <linux/aperture.h>
++#include <linux/backlight.h>
++#include <linux/bitfield.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++
++#include <drm/clients/drm_client_setup.h>
++#include <drm/drm_atomic_helper.h>
++#include <drm/drm_connector.h>
++#include <drm/drm_damage_helper.h>
++#include <drm/drm_drv.h>
++#include <drm/drm_fb_dma_helper.h>
++#include <drm/drm_fbdev_dma.h>
++#include <drm/drm_fourcc.h>
++#include <drm/drm_framebuffer.h>
++#include <drm/drm_gem_atomic_helper.h>
++#include <drm/drm_gem_dma_helper.h>
++#include <drm/drm_gem_framebuffer_helper.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_modeset_helper_vtables.h>
++#include <drm/drm_print.h>
++#include <drm/drm_probe_helper.h>
++#include <drm/drm_simple_kms_helper.h>
++#include <drm/drm_vblank.h>
++
++/* DECON0 (cal_9820/regs-decon.h) */
++#define DECON_GLOBAL_CONTROL		0x0000
++#define DECON_GLOBAL_RUN		(BIT(8) | BIT(4) | BIT(1) | BIT(0))
++#define DECON_GC_IDLE_STATUS		BIT(5)
++#define DECON_INTERRUPT_PENDING		0x004c
++#define DECON_INT_FRAME_START		BIT(12)
++#define DECON_SHADOW_REG_UPDATE_REQ	0x0060
++#define DECON_SHADOW_GLOBAL		BIT(31)
++#define DECON_HW_SW_TRIG_CONTROL	0x0070
++#define DECON_HW_TRIG_EN		BIT(0)
++#define DECON_HW_TRIG_MASK_DECON	BIT(4)
++#define DECON_BLENDER_BG_IMAGE_SIZE_0	0x0200
++#define DECON_DATA_PATH_CONTROL_0	0x0214
++#define DECON_DATA_PATH_CONTROL_1	0x0218
++#define DECON_NR_WINDOWS		6
++
++/* GF0 IDMA (cal_9820/regs-dpp.h) */
++#define IDMA_IN_CON			0x0008
++#define IDMA_IMG_FORMAT			GENMASK(16, 11)
++#define IDMA_FMT_ARGB8888		0
++#define IDMA_FMT_ABGR8888		1
++#define IDMA_FMT_XRGB8888		4
++#define IDMA_FMT_XBGR8888		5
++#define IDMA_SRC_SIZE			0x0010
++#define IDMA_IMG_SIZE			0x0018
++#define IDMA_IN_BASE_ADDR_Y		0x0040
++
++/* DSIM0 (cal_9820/regs-dsim.h) */
++#define DSIM_PKTHDR			0x0058
++#define DSIM_PAYLOAD			0x005c
++#define DSIM_FIFOCTRL			0x0068
++#define DSIM_FULL_PH_SFR		BIT(11)
++#define DSIM_EMPTY_PH_SFR		BIT(10)
++#define DSIM_FULL_PL_SFR		BIT(9)
++
++/*
++ * s6e3ha9 davinci2 AOR range (normal mode, from the panel's luminance
++ * table: 2 nit .. 420 nit). Samsung also changes gamma between 56 and
++ * 183 nit, where AOR alone stays flat; we sweep AOR only, so brightness is
++ * smooth but not calibrated in nits.
++ */
++#define S6E3HA9_AOR_DIMMEST		0x0bc6
++#define S6E3HA9_AOR_BRIGHTEST		0x0014
++#define S6E3HA9_MAX_BRIGHTNESS		255
++
++struct decon {
++	struct drm_device drm;
++	struct drm_simple_display_pipe pipe;
++	struct drm_connector connector;
++
++	void __iomem *regs;
++	void __iomem *idma;
++	void __iomem *dsim;
++	unsigned int win;
++	int irq;
++
++	struct mutex dsi_lock;		/* DSIM command FIFO */
++	struct backlight_device *bl;
++	bool display_on;
++
++	u32 width, height;
++	u32 width_mm, height_mm;
++
++	spinlock_t trig_lock;
++	unsigned int trig_frames;	/* frames still to send after a change */
++	bool trig_vblank;		/* someone waits for vblank: keep TE on */
++	bool trig_masked;
++
++	void *boot_fb;			/* S-Boot's framebuffer, for disable */
++	u32 boot_base, boot_in_con, boot_src_size;
++};
++
++/*
++ * Off by default while this is new: a normal boot stays on simpledrm. To
++ * take the panel over at runtime:
++ *   echo 1 > /sys/module/exynos9825_decon/parameters/enable
++ *   echo 19030000.display-controller > /sys/bus/platform/drivers/exynos9825-decon/bind
++ */
++static bool enable;
++module_param(enable, bool, 0644);
++MODULE_PARM_DESC(enable, "take the panel over from simpledrm when probed (default: 0)");
++
++static bool psr = true;
++module_param(psr, bool, 0644);
++MODULE_PARM_DESC(psr, "panel self-refresh: send frames only when the picture changes (default: 1)");
++
++static inline struct decon *to_decon(struct drm_device *drm)
++{
++	return container_of(drm, struct decon, drm);
++}
++
++static void rmw(void __iomem *base, u32 reg, u32 mask, u32 val)
++{
++	writel((readl(base + reg) & ~mask) | (val & mask), base + reg);
++}
++
++/* ---------------------------------------------------------- panel (DSI) */
++
++static int dsim_wait_clear(struct decon *dc, u32 bits)
++{
++	u32 val;
++
++	return readl_poll_timeout(dc->dsim + DSIM_FIFOCTRL, val, !(val & bits), 10, 100000);
++}
++
++/* One DCS write: short (0x05/0x15) for 1-2 bytes, long (0x39) otherwise. */
++static int dsim_dcs_write_locked(struct decon *dc, const u8 *buf, size_t len)
++{
++	u32 val, hdr;
++	size_t i;
++	int ret;
++
++	if (!dc->dsim || !len)
++		return 0;
++
++	ret = dsim_wait_clear(dc, DSIM_FULL_PH_SFR);
++	if (ret)
++		return ret;
++
++	if (len == 1) {
++		hdr = 0x05 | ((u32)buf[0] << 8);
++	} else if (len == 2) {
++		hdr = 0x15 | ((u32)buf[0] << 8) | ((u32)buf[1] << 16);
++	} else {
++		for (i = 0; i < len; i += 4) {
++			size_t n = min_t(size_t, 4, len - i);
++
++			val = 0;
++			memcpy(&val, buf + i, n);
++			ret = dsim_wait_clear(dc, DSIM_FULL_PL_SFR);
++			if (ret)
++				return ret;
++			writel(le32_to_cpu((__force __le32)val), dc->dsim + DSIM_PAYLOAD);
++		}
++		hdr = 0x39 | ((u32)(len & 0xffff) << 8);
++	}
++
++	writel(hdr, dc->dsim + DSIM_PKTHDR);
++	return readl_poll_timeout(dc->dsim + DSIM_FIFOCTRL, val, val & DSIM_EMPTY_PH_SFR,
++				  10, 100000);
++}
++
++static void s6e3ha9_set_display_locked(struct decon *dc, bool on)
++{
++	static const u8 key1_on[] = { 0x9f, 0xa5, 0xa5 };
++	static const u8 key1_off[] = { 0x9f, 0x5a, 0x5a };
++	u8 cmd = on ? 0x29 : 0x28;	/* DISPLAY_ON / DISPLAY_OFF */
++
++	if (!dc->dsim || dc->display_on == on)
++		return;
++	dsim_dcs_write_locked(dc, key1_on, sizeof(key1_on));
++	dsim_dcs_write_locked(dc, &cmd, 1);
++	dsim_dcs_write_locked(dc, key1_off, sizeof(key1_off));
++	dc->display_on = on;
++}
++
++static void s6e3ha9_set_aor_locked(struct decon *dc, int level)
++{
++	static const u8 key2_on[] = { 0xf0, 0x5a, 0x5a };
++	static const u8 key2_off[] = { 0xf0, 0xa5, 0xa5 };
++	static const u8 gamma_upd[] = { 0xf7, 0x03 };
++	u32 aor;
++	u8 b1[3];
++
++	if (!dc->dsim)
++		return;
++	level = clamp(level, 1, S6E3HA9_MAX_BRIGHTNESS);
++	/* quadratic, so the low end of a slider reaches dark-room dimness */
++	aor = S6E3HA9_AOR_DIMMEST -
++	      (u32)((u64)(S6E3HA9_AOR_DIMMEST - S6E3HA9_AOR_BRIGHTEST) * level * level /
++		    (S6E3HA9_MAX_BRIGHTNESS * S6E3HA9_MAX_BRIGHTNESS));
++	b1[0] = 0xb1;
++	b1[1] = aor >> 8;
++	b1[2] = aor & 0xff;
++
++	dsim_dcs_write_locked(dc, key2_on, sizeof(key2_on));
++	dsim_dcs_write_locked(dc, b1, sizeof(b1));
++	dsim_dcs_write_locked(dc, gamma_upd, sizeof(gamma_upd));
++	dsim_dcs_write_locked(dc, key2_off, sizeof(key2_off));
++}
++
++static int decon_bl_update_status(struct backlight_device *bl)
++{
++	struct decon *dc = bl_get_data(bl);
++	int level = backlight_get_brightness(bl);
++
++	mutex_lock(&dc->dsi_lock);
++	if (level == 0) {
++		s6e3ha9_set_display_locked(dc, false);
++	} else {
++		s6e3ha9_set_display_locked(dc, true);
++		s6e3ha9_set_aor_locked(dc, level);
++	}
++	mutex_unlock(&dc->dsi_lock);
++	return 0;
++}
++
++static const struct backlight_ops decon_bl_ops = {
++	.update_status = decon_bl_update_status,
++};
++
++/* ------------------------------------------------------ frames and TE */
++
++/* Let the TE trigger start frames again (for at least `frames` frames). */
++static void decon_trig_kick(struct decon *dc, unsigned int frames)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&dc->trig_lock, flags);
++	dc->trig_frames = max(dc->trig_frames, frames);
++	if (dc->trig_masked) {
++		rmw(dc->regs, DECON_HW_SW_TRIG_CONTROL, DECON_HW_TRIG_MASK_DECON, 0);
++		dc->trig_masked = false;
++	}
++	spin_unlock_irqrestore(&dc->trig_lock, flags);
++}
++
++/* At each frame start: mask TE once nothing is pending (self-refresh). */
++static void decon_trig_idle(struct decon *dc)
++{
++	spin_lock(&dc->trig_lock);
++	if (dc->trig_frames)
++		dc->trig_frames--;
++	if (READ_ONCE(psr) && !dc->trig_frames && !dc->trig_vblank && !dc->trig_masked &&
++	    !readl(dc->regs + DECON_SHADOW_REG_UPDATE_REQ)) {
++		rmw(dc->regs, DECON_HW_SW_TRIG_CONTROL, DECON_HW_TRIG_MASK_DECON,
++		    DECON_HW_TRIG_MASK_DECON);
++		dc->trig_masked = true;
++	}
++	spin_unlock(&dc->trig_lock);
++}
++
++static void decon_scanout(struct decon *dc, u32 base, u32 in_con, u32 src_size)
++{
++	u32 val;
++
++	if (readl_poll_timeout(dc->regs + DECON_SHADOW_REG_UPDATE_REQ, val, !val, 100, 50000))
++		drm_warn_once(&dc->drm, "shadow update stuck: 0x%08x\n", val);
++
++	writel(in_con, dc->idma + IDMA_IN_CON);
++	writel(src_size, dc->idma + IDMA_SRC_SIZE);
++	writel(base, dc->idma + IDMA_IN_BASE_ADDR_Y);
++	writel(DECON_SHADOW_GLOBAL | BIT(dc->win), dc->regs + DECON_SHADOW_REG_UPDATE_REQ);
++}
++
++/* --------------------------------------------------------------- KMS */
++
++static int decon_pipe_check(struct drm_simple_display_pipe *pipe,
++			    struct drm_plane_state *plane_state,
++			    struct drm_crtc_state *crtc_state)
++{
++	struct decon *dc = to_decon(pipe->crtc.dev);
++	struct drm_framebuffer *fb = plane_state->fb;
++	int ret;
++
++	ret = drm_atomic_helper_check_plane_state(plane_state, crtc_state,
++						  DRM_PLANE_NO_SCALING, DRM_PLANE_NO_SCALING,
++						  false, false);
++	if (ret || !fb || !plane_state->visible)
++		return ret;
++
++	/* one full-screen window, 32-bit pixels, 32-bit DMA address */
++	if (plane_state->src.x1 || plane_state->src.y1 ||
++	    fb->width < dc->width || fb->height < dc->height ||
++	    fb->pitches[0] % 4 || fb->pitches[0] / 4 > 0xffff)
++		return -EINVAL;
++	if (upper_32_bits(drm_fb_dma_get_gem_addr(fb, plane_state, 0)))
++		return -EINVAL;
++	return 0;
++}
++
++/*
++ * The IDMA's format codes name bytes in the opposite order to DRM fourccs
++ * (S-Boot's XRGB framebuffer runs with IDMA XBGR), so swap the names.
++ */
++static u32 decon_idma_format(u32 fourcc)
++{
++	switch (fourcc) {
++	case DRM_FORMAT_ARGB8888: return IDMA_FMT_ABGR8888;
++	case DRM_FORMAT_ABGR8888: return IDMA_FMT_ARGB8888;
++	case DRM_FORMAT_XBGR8888: return IDMA_FMT_XRGB8888;
++	case DRM_FORMAT_XRGB8888:
++	default:		  return IDMA_FMT_XBGR8888;
++	}
++}
++
++static void decon_pipe_update(struct drm_simple_display_pipe *pipe,
++			      struct drm_plane_state *old_state)
++{
++	struct decon *dc = to_decon(pipe->crtc.dev);
++	struct drm_plane_state *state = pipe->plane.state;
++	struct drm_crtc *crtc = &pipe->crtc;
++	struct drm_pending_vblank_event *event;
++	struct drm_framebuffer *fb = state->fb;
++	unsigned long flags;
++
++	if (fb && state->visible) {
++		dma_addr_t addr = drm_fb_dma_get_gem_addr(fb, state, 0);
++		u32 fmt = decon_idma_format(fb->format->format);
++
++		decon_scanout(dc, lower_32_bits(addr),
++			      (dc->boot_in_con & ~IDMA_IMG_FORMAT) | FIELD_PREP(IDMA_IMG_FORMAT, fmt),
++			      (dc->height << 16) | (fb->pitches[0] / 4));
++	}
++	decon_trig_kick(dc, 2);
++
++	event = crtc->state->event;
++	if (!event)
++		return;
++	crtc->state->event = NULL;
++
++	spin_lock_irqsave(&crtc->dev->event_lock, flags);
++	if (drm_crtc_vblank_get(crtc) == 0)
++		drm_crtc_arm_vblank_event(crtc, event);
++	else
++		drm_crtc_send_vblank_event(crtc, event);
++	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
++}
++
++static void decon_pipe_enable(struct drm_simple_display_pipe *pipe,
++			      struct drm_crtc_state *crtc_state,
++			      struct drm_plane_state *plane_state)
++{
++	struct decon *dc = to_decon(pipe->crtc.dev);
++	const struct drm_vblank_crtc_config config = {
++		.offdelay_ms = 5000,
++		.disable_immediate = true,
++	};
++
++	drm_crtc_vblank_on_config(&pipe->crtc, &config);
++	mutex_lock(&dc->dsi_lock);
++	s6e3ha9_set_display_locked(dc, true);
++	if (dc->bl)
++		s6e3ha9_set_aor_locked(dc, backlight_get_brightness(dc->bl));
++	mutex_unlock(&dc->dsi_lock);
++}
++
++/* Screen off: panel display off, and back to a cleared boot framebuffer. */
++static void decon_pipe_disable(struct drm_simple_display_pipe *pipe)
++{
++	struct decon *dc = to_decon(pipe->crtc.dev);
++
++	drm_crtc_vblank_off(&pipe->crtc);
++	mutex_lock(&dc->dsi_lock);
++	s6e3ha9_set_display_locked(dc, false);
++	mutex_unlock(&dc->dsi_lock);
++	memset(dc->boot_fb, 0, (size_t)dc->width * dc->height * 4);
++	wmb();
++	decon_scanout(dc, dc->boot_base, dc->boot_in_con, dc->boot_src_size);
++	decon_trig_kick(dc, 2);
++}
++
++static int decon_pipe_enable_vblank(struct drm_simple_display_pipe *pipe)
++{
++	struct decon *dc = to_decon(pipe->crtc.dev);
++	unsigned long flags;
++
++	spin_lock_irqsave(&dc->trig_lock, flags);
++	dc->trig_vblank = true;
++	spin_unlock_irqrestore(&dc->trig_lock, flags);
++	decon_trig_kick(dc, 1);
++	return 0;
++}
++
++static void decon_pipe_disable_vblank(struct drm_simple_display_pipe *pipe)
++{
++	struct decon *dc = to_decon(pipe->crtc.dev);
++	unsigned long flags;
++
++	spin_lock_irqsave(&dc->trig_lock, flags);
++	dc->trig_vblank = false;
++	spin_unlock_irqrestore(&dc->trig_lock, flags);
++}
++
++static const struct drm_simple_display_pipe_funcs decon_pipe_funcs = {
++	.check = decon_pipe_check,
++	.update = decon_pipe_update,
++	.enable = decon_pipe_enable,
++	.disable = decon_pipe_disable,
++	.enable_vblank = decon_pipe_enable_vblank,
++	.disable_vblank = decon_pipe_disable_vblank,
++};
++
++static const u32 decon_formats[] = {
++	DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_ABGR8888,
++};
++
++/* Command mode has no real timings; this describes 60 Hz at the panel size. */
++static int decon_connector_get_modes(struct drm_connector *connector)
++{
++	struct decon *dc = to_decon(connector->dev);
++	struct drm_display_mode *mode = drm_mode_create(connector->dev);
++
++	if (!mode)
++		return 0;
++	mode->hdisplay = dc->width;
++	mode->hsync_start = dc->width + 16;
++	mode->hsync_end = dc->width + 32;
++	mode->htotal = dc->width + 48;
++	mode->vdisplay = dc->height;
++	mode->vsync_start = dc->height + 8;
++	mode->vsync_end = dc->height + 16;
++	mode->vtotal = dc->height + 24;
++	mode->clock = DIV_ROUND_CLOSEST((u64)mode->htotal * mode->vtotal * 60, 1000);
++	mode->width_mm = dc->width_mm;
++	mode->height_mm = dc->height_mm;
++	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
++	drm_mode_set_name(mode);
++
++	connector->display_info.width_mm = dc->width_mm;
++	connector->display_info.height_mm = dc->height_mm;
++	drm_mode_probed_add(connector, mode);
++	return 1;
++}
++
++static const struct drm_connector_helper_funcs decon_connector_helper_funcs = {
++	.get_modes = decon_connector_get_modes,
++};
++
++static const struct drm_connector_funcs decon_connector_funcs = {
++	.reset = drm_atomic_helper_connector_reset,
++	.fill_modes = drm_helper_probe_single_connector_modes,
++	.destroy = drm_connector_cleanup,
++	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
++};
++
++static irqreturn_t decon_irq(int irq, void *data)
++{
++	struct decon *dc = data;
++	u32 pend = readl(dc->regs + DECON_INTERRUPT_PENDING);
++
++	if (!(pend & DECON_INT_FRAME_START))
++		return IRQ_NONE;
++	writel(pend, dc->regs + DECON_INTERRUPT_PENDING);
++
++	drm_crtc_handle_vblank(&dc->pipe.crtc);
++	decon_trig_idle(dc);
++	return IRQ_HANDLED;
++}
++
++static const struct drm_mode_config_funcs decon_mode_config_funcs = {
++	.fb_create = drm_gem_fb_create_with_dirty,
++	.atomic_check = drm_atomic_helper_check,
++	.atomic_commit = drm_atomic_helper_commit,
++};
++
++DEFINE_DRM_GEM_DMA_FOPS(decon_fops);
++
++static const struct drm_driver decon_driver = {
++	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
++	.name = "exynos9825-decon",	/* Mesa pairs unknown KMS drivers with the GPU (kmsro) */
++	.desc = "Exynos 9825 DECON handover",
++	.major = 1,
++	.minor = 0,
++	.fops = &decon_fops,
++	DRM_GEM_DMA_DRIVER_OPS,
++	DRM_FBDEV_DMA_DRIVER_OPS,
++};
++
++/* ------------------------------------------------------------- probe */
++
++struct boot_state {
++	u32 width, height, win;
++	u32 base, in_con, src_size;
++};
++
++/*
++ * Is S-Boot's pipeline in the one shape we can take over? Read-only; runs
++ * before anything (simpledrm included) is touched.
++ */
++static int decon_read_boot_state(struct device *dev, void __iomem *regs,
++				 void __iomem *idma, struct boot_state *bs)
++{
++	u32 ctrl = readl(regs + DECON_GLOBAL_CONTROL);
++	u32 trig = readl(regs + DECON_HW_SW_TRIG_CONTROL);
++	u32 path0 = readl(regs + DECON_DATA_PATH_CONTROL_0);
++	u32 path1 = readl(regs + DECON_DATA_PATH_CONTROL_1);
++	u32 size = readl(regs + DECON_BLENDER_BG_IMAGE_SIZE_0);
++	unsigned int w, nwin = 0;
++
++	if ((ctrl & DECON_GLOBAL_RUN) != DECON_GLOBAL_RUN ||
++	    (trig & (DECON_HW_TRIG_EN | DECON_HW_TRIG_MASK_DECON)) != DECON_HW_TRIG_EN) {
++		dev_err(dev, "DECON not running on the TE trigger (ctrl 0x%08x trig 0x%08x)\n",
++			ctrl, trig);
++		return -ENODEV;
++	}
++	for (w = 0; w < DECON_NR_WINDOWS; w++) {
++		if (path0 & BIT(4 * w)) {
++			bs->win = w;
++			nwin++;
++		}
++	}
++	if (nwin != 1 || ((path1 >> (4 * bs->win)) & 7) != 0) {
++		dev_err(dev, "expected one window on GF0 (path 0x%08x 0x%08x)\n", path0, path1);
++		return -ENODEV;
++	}
++
++	bs->width = size & 0xffff;
++	bs->height = size >> 16;
++	bs->in_con = readl(idma + IDMA_IN_CON);
++	bs->src_size = readl(idma + IDMA_SRC_SIZE);
++	bs->base = readl(idma + IDMA_IN_BASE_ADDR_Y);
++	if (bs->width < 640 || bs->height < 480 || readl(idma + IDMA_IMG_SIZE) != size) {
++		dev_err(dev, "unexpected boot scanout (size 0x%08x img 0x%08x in_con 0x%08x)\n",
++			size, readl(idma + IDMA_IMG_SIZE), bs->in_con);
++		return -ENODEV;
++	}
++	return 0;
++}
++
++static int decon_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	void __iomem *regs, *idma, *dsim;
++	struct boot_state bs;
++	struct drm_device *drm;
++	struct decon *dc;
++	int irq, ret;
++
++	if (!READ_ONCE(enable))
++		return -ENODEV;		/* stay unbound: simpledrm keeps the panel */
++
++	regs = devm_platform_ioremap_resource_byname(pdev, "decon");
++	if (IS_ERR(regs))
++		return PTR_ERR(regs);
++	idma = devm_platform_ioremap_resource_byname(pdev, "idma-gf0");
++	if (IS_ERR(idma))
++		return PTR_ERR(idma);
++	dsim = devm_platform_ioremap_resource_byname(pdev, "dsim");
++	if (IS_ERR(dsim))
++		dsim = NULL;		/* no brightness / on-off then */
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	ret = decon_read_boot_state(dev, regs, idma, &bs);
++	if (ret)
++		return ret;
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));	/* IDMA base is 32 bit */
++	if (ret)
++		return ret;
++
++	/* Committed: take the panel over from simpledrm (and get its card0). */
++	ret = aperture_remove_conflicting_devices(bs.base, (size_t)bs.width * bs.height * 4,
++						  decon_driver.name);
++	if (ret)
++		return ret;
++
++	dc = devm_drm_dev_alloc(dev, &decon_driver, struct decon, drm);
++	if (IS_ERR(dc))
++		return PTR_ERR(dc);
++	platform_set_drvdata(pdev, dc);
++	drm = &dc->drm;
++	spin_lock_init(&dc->trig_lock);
++	mutex_init(&dc->dsi_lock);
++	dc->regs = regs;
++	dc->idma = idma;
++	dc->dsim = dsim;
++	dc->irq = irq;
++	dc->win = bs.win;
++	dc->width = bs.width;
++	dc->height = bs.height;
++	dc->boot_base = bs.base;
++	dc->boot_in_con = bs.in_con;
++	dc->boot_src_size = bs.src_size;
++	dc->display_on = true;		/* S-Boot left the panel on */
++
++	dc->width_mm = 71;		/* AMB675TG01: 6.8", 1440x3040 */
++	dc->height_mm = 151;
++	of_property_read_u32(dev->of_node, "width-mm", &dc->width_mm);
++	of_property_read_u32(dev->of_node, "height-mm", &dc->height_mm);
++
++	dc->boot_fb = devm_memremap(dev, bs.base, (size_t)bs.width * bs.height * 4, MEMREMAP_WC);
++	if (IS_ERR(dc->boot_fb))
++		return PTR_ERR(dc->boot_fb);
++
++	if (device_iommu_mapped(dev)) {
++		ret = devm_pm_runtime_enable(dev);
++		if (ret)
++			return ret;
++		ret = pm_runtime_resume_and_get(dev);
++		if (ret)
++			return ret;
++	}
++
++	ret = drmm_mode_config_init(drm);
++	if (ret)
++		return ret;
++	drm->mode_config.min_width = 640;
++	drm->mode_config.max_width = 4096;
++	drm->mode_config.min_height = 480;
++	drm->mode_config.max_height = 4096;
++	drm->mode_config.preferred_depth = 24;
++	drm->mode_config.funcs = &decon_mode_config_funcs;
++
++	drm_connector_helper_add(&dc->connector, &decon_connector_helper_funcs);
++	ret = drm_connector_init(drm, &dc->connector, &decon_connector_funcs,
++				 DRM_MODE_CONNECTOR_DSI);
++	if (ret)
++		return ret;
++
++	ret = drm_simple_display_pipe_init(drm, &dc->pipe, &decon_pipe_funcs, decon_formats,
++					   ARRAY_SIZE(decon_formats), NULL, &dc->connector);
++	if (ret)
++		return ret;
++	drm_plane_enable_fb_damage_clips(&dc->pipe.plane);
++
++	ret = drm_vblank_init(drm, drm->mode_config.num_crtc);
++	if (ret)
++		return ret;
++	ret = devm_request_irq(dev, irq, decon_irq, 0, dev_name(dev), dc);
++	if (ret)
++		return ret;
++
++	drm_mode_config_reset(drm);
++	ret = drm_dev_register(drm, 0);
++	if (ret)
++		return ret;
++
++	if (dsim) {
++		struct backlight_properties props = {
++			.type = BACKLIGHT_RAW,
++			.max_brightness = S6E3HA9_MAX_BRIGHTNESS,
++			.brightness = 160,
++		};
++
++		dc->bl = devm_backlight_device_register(dev, "panel", dev, dc, &decon_bl_ops,
++							&props);
++		if (IS_ERR(dc->bl)) {
++			dev_warn(dev, "no panel backlight: %ld\n", PTR_ERR(dc->bl));
++			dc->bl = NULL;
++		}
++	}
++
++	drm_info(drm, "took over %ux%u window %u from S-Boot (fb 0x%08x, IN_CON 0x%08x)%s\n",
++		 dc->width, dc->height, dc->win, dc->boot_base, dc->boot_in_con,
++		 device_iommu_mapped(dev) ? ", via SysMMU" : ", contiguous buffers");
++	drm_client_setup(drm, NULL);
++	return 0;
++}
++
++static void decon_remove(struct platform_device *pdev)
++{
++	struct decon *dc = platform_get_drvdata(pdev);
++
++	drm_dev_unplug(&dc->drm);
++	drm_atomic_helper_shutdown(&dc->drm);
++}
++
++static void decon_shutdown(struct platform_device *pdev)
++{
++	struct decon *dc = platform_get_drvdata(pdev);
++
++	drm_atomic_helper_shutdown(&dc->drm);
++}
++
++static const struct of_device_id decon_of_match[] = {
++	{ .compatible = "samsung,exynos9825-decon-handover" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, decon_of_match);
++
++static struct platform_driver decon_platform_driver = {
++	.driver = {
++		.name = "exynos9825-decon",
++		.of_match_table = decon_of_match,
++	},
++	.probe = decon_probe,
++	.remove = decon_remove,
++	.shutdown = decon_shutdown,
++};
++module_platform_driver(decon_platform_driver);
++
++MODULE_DESCRIPTION("Exynos 9825 DECON handover KMS driver (Galaxy Note10+)");
++MODULE_LICENSE("GPL");

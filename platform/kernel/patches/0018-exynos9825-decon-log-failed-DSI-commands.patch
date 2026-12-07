@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 16:38:56 +0100
+Subject: [PATCH 18/21] exynos9825-decon: log failed DSI commands
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/tiny/exynos9825-decon.c | 24 +++++++++++++++++-------
+ 1 file changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/tiny/exynos9825-decon.c b/drivers/gpu/drm/tiny/exynos9825-decon.c
+index cba710072..19a955e69 100644
+--- a/drivers/gpu/drm/tiny/exynos9825-decon.c
++++ b/drivers/gpu/drm/tiny/exynos9825-decon.c
+@@ -208,6 +208,16 @@ static int dsim_dcs_write_locked(struct decon *dc, const u8 *buf, size_t len)
+ 				  10, 100000);
+ }
+ 
++/* Callers send whole lock/unlock sequences, so a failure is logged, not fatal. */
++static void dsim_dcs(struct decon *dc, const u8 *buf, size_t len)
++{
++	int ret = dsim_dcs_write_locked(dc, buf, len);
++
++	if (ret)
++		drm_warn_ratelimited(&dc->drm, "DSI command 0x%02x (%zu bytes) failed: %d (FIFOCTRL 0x%08x)\n",
++				     buf[0], len, ret, readl(dc->dsim + DSIM_FIFOCTRL));
++}
++
+ static void s6e3ha9_set_display_locked(struct decon *dc, bool on)
+ {
+ 	static const u8 key1_on[] = { 0x9f, 0xa5, 0xa5 };
+@@ -216,9 +226,9 @@ static void s6e3ha9_set_display_locked(struct decon *dc, bool on)
+ 
+ 	if (!dc->dsim || dc->display_on == on)
+ 		return;
+-	dsim_dcs_write_locked(dc, key1_on, sizeof(key1_on));
+-	dsim_dcs_write_locked(dc, &cmd, 1);
+-	dsim_dcs_write_locked(dc, key1_off, sizeof(key1_off));
++	dsim_dcs(dc, key1_on, sizeof(key1_on));
++	dsim_dcs(dc, &cmd, 1);
++	dsim_dcs(dc, key1_off, sizeof(key1_off));
+ 	dc->display_on = on;
+ }
+ 
+@@ -241,10 +251,10 @@ static void s6e3ha9_set_aor_locked(struct decon *dc, int level)
+ 	b1[1] = aor >> 8;
+ 	b1[2] = aor & 0xff;
+ 
+-	dsim_dcs_write_locked(dc, key2_on, sizeof(key2_on));
+-	dsim_dcs_write_locked(dc, b1, sizeof(b1));
+-	dsim_dcs_write_locked(dc, gamma_upd, sizeof(gamma_upd));
+-	dsim_dcs_write_locked(dc, key2_off, sizeof(key2_off));
++	dsim_dcs(dc, key2_on, sizeof(key2_on));
++	dsim_dcs(dc, b1, sizeof(b1));
++	dsim_dcs(dc, gamma_upd, sizeof(gamma_upd));
++	dsim_dcs(dc, key2_off, sizeof(key2_off));
+ }
+ 
+ static int decon_bl_update_status(struct backlight_device *bl)

@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Sun, 6 Dec 2026 23:50:52 +0100
+Subject: [PATCH 13/21] drm/simpledrm: write-combined dumb buffers (stale cache
+ lines with GPU rendering)
+
+With Mesa renderonly (kmsro) the GPU renders into simpledrm's dumb buffers,
+imported into panfrost, and simpledrm's CPU blit reads them back through a
+cached vmap that nothing invalidates: the panel shows fragments of the
+buffer's previous frame (cursor trails, smeared rows). Map dumb buffers
+write-combined, as GPU drivers do for their own buffers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sysfb/simpledrm.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index fc168920f..39f7ec0a0 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -10,6 +10,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/pm.h>
+ #include <linux/pm_domain.h>
++#include <linux/slab.h>
+ #include <linux/regulator/consumer.h>
+ 
+ #include <drm/clients/drm_client_setup.h>
+@@ -821,9 +822,28 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 
+ DEFINE_DRM_GEM_FOPS(simpledrm_fops);
+ 
++/*
++ * Dumb buffers are often rendered by another, non-coherent device (a GPU
++ * through Mesa's renderonly/kmsro: it allocates scanout buffers here and
++ * imports them) and then read back by the CPU blit in atomic_update. Nothing
++ * invalidates the CPU cache for buffers we own, so a cached vmap returns
++ * lines left over from the buffer's previous frame: stale fragments on the
++ * panel. Map them write-combined instead, like the GPU drivers do.
++ */
++static struct drm_gem_object *simpledrm_gem_create_object(struct drm_device *dev, size_t size)
++{
++	struct drm_gem_shmem_object *shmem = kzalloc(sizeof(*shmem), GFP_KERNEL);
++
++	if (!shmem)
++		return ERR_PTR(-ENOMEM);
++	shmem->map_wc = true;
++	return &shmem->base;
++}
++
+ static struct drm_driver simpledrm_driver = {
+ 	DRM_GEM_SHMEM_DRIVER_OPS,
+ 	DRM_FBDEV_SHMEM_DRIVER_OPS,
++	.gem_create_object	= simpledrm_gem_create_object,
+ 	.name			= DRIVER_NAME,
+ 	.desc			= DRIVER_DESC,
+ 	.major			= DRIVER_MAJOR,

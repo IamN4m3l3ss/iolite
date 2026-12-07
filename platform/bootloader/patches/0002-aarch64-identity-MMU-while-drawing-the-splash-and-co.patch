@@ -1,0 +1,274 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Sun, 6 Dec 2026 17:18:51 +0100
+Subject: [PATCH 2/5] aarch64: identity MMU while drawing the splash and
+ copying the kernel
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/aarch64/Makefile            |   2 +-
+ arch/aarch64/linker.lds.S        |   2 +-
+ arch/aarch64/load-kernel.c       |   2 +
+ arch/aarch64/mmu.c               | 164 +++++++++++++++++++++++++++++++
+ board/samsung/board-beyond1lte.c |  10 +-
+ include/main/boot.h              |  10 ++
+ 6 files changed, 186 insertions(+), 4 deletions(-)
+ create mode 100644 arch/aarch64/mmu.c
+
+diff --git a/arch/aarch64/Makefile b/arch/aarch64/Makefile
+index 5973c6d..53b2c80 100644
+--- a/arch/aarch64/Makefile
++++ b/arch/aarch64/Makefile
+@@ -3,4 +3,4 @@
+ # Copyright (c) 2025 Ivaylo Ivanov <ivo.ivanov.ivanov1@gmail.com>
+ 
+ obj-$(CONFIG_POSITION_INDEPENDENT) += aarch64/reloc.o
+-obj-y += aarch64/start.o aarch64/load-kernel.o aarch64/memcpy.o
++obj-y += aarch64/start.o aarch64/load-kernel.o aarch64/memcpy.o aarch64/mmu.o
+diff --git a/arch/aarch64/linker.lds.S b/arch/aarch64/linker.lds.S
+index de350f1..dd8ef25 100644
+--- a/arch/aarch64/linker.lds.S
++++ b/arch/aarch64/linker.lds.S
+@@ -66,7 +66,7 @@ SECTIONS
+ 		*(.data.*)
+ 	}
+ 
+-	.bss ALIGN(8) : {
++	.bss ALIGN(4096) : {
+ 		__bss_start = .;
+ 		*(.bss)
+ 		*(.bss.*)
+diff --git a/arch/aarch64/load-kernel.c b/arch/aarch64/load-kernel.c
+index 8eee041..c14a661 100644
+--- a/arch/aarch64/load-kernel.c
++++ b/arch/aarch64/load-kernel.c
+@@ -13,5 +13,7 @@ void arch_load_kernel(void* kernel, void* dt, void* ramdisk)
+ #ifndef CONFIG_RAMDISK_NO_COPY
+ 	__optimized_memcpy((void*)CONFIG_RAMDISK_ENTRY, ramdisk, (unsigned long) &ramdisk_size);
+ #endif
++	if (mmu_enabled())
++		mmu_off_and_jump(dt, (void*)CONFIG_PAYLOAD_ENTRY);
+ 	load_kernel_and_jump(dt, 0, 0, 0, (void*)CONFIG_PAYLOAD_ENTRY);
+ }
+diff --git a/arch/aarch64/mmu.c b/arch/aarch64/mmu.c
+new file mode 100644
+index 0000000..08cffb4
+--- /dev/null
++++ b/arch/aarch64/mmu.c
+@@ -0,0 +1,164 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Minimal identity-mapped MMU for uniLoader (EL1, 4K granule, 32-bit VA).
++ *
++ * With the MMU off every data access is Device-nGnRnE: copying the kernel
++ * and drawing the splash run one uncached transaction at a time. Here only
++ * the regions uniLoader touches are mapped (2 MB blocks), so nothing else
++ * can be reached, even speculatively:
++ *   0-2 GB            device (SoC registers)
++ *   mmu_map_* ranges  normal write-back, or normal non-cacheable (fb)
++ * mmu_off_and_jump() turns the MMU and D-cache off again, cleans every
++ * cacheable range to RAM and enters the kernel, as the arm64 boot protocol
++ * requires.
++ */
++#include <main/boot.h>
++#include <string.h>
++
++#define BLK		(1UL << 21)
++#define ATTR_DEV	(0UL << 2)	/* MAIR attr0: Device-nGnRE */
++#define ATTR_WB		(1UL << 2)	/* MAIR attr1: Normal WB RA/WA */
++#define ATTR_NC		(2UL << 2)	/* MAIR attr2: Normal non-cacheable */
++#define D_BLOCK		0x1UL
++#define D_TABLE		0x3UL
++#define AF		(1UL << 10)
++#define SH_INNER	(3UL << 8)
++#define XN		((1UL << 53) | (1UL << 54))
++
++static unsigned long l1[512] __attribute__((aligned(4096)));
++static unsigned long l2[2][512] __attribute__((aligned(4096)));	/* 2-4 GB */
++
++#define MAX_WB 8
++static unsigned long wb_start[MAX_WB], wb_end[MAX_WB];
++static int wb_n;
++static int mmu_on;
++
++static unsigned long current_el(void)
++{
++	unsigned long el;
++	asm volatile("mrs %0, CurrentEL" : "=r"(el));
++	return (el >> 2) & 3;
++}
++
++static void map(unsigned long start, unsigned long len, unsigned long attr)
++{
++	unsigned long a;
++
++	for (a = start & ~(BLK - 1); a < start + len; a += BLK) {
++		if (a < 0x80000000UL || a >= 0x100000000UL)
++			continue;
++		l2[(a >> 30) - 2][(a >> 21) & 511] =
++			a | attr | AF | D_BLOCK | (attr == ATTR_NC ? 0 : SH_INNER);
++	}
++}
++
++void mmu_map_wb(unsigned long start, unsigned long len)
++{
++	map(start, len, ATTR_WB);
++	if (wb_n < MAX_WB) {
++		wb_start[wb_n] = start & ~(BLK - 1);
++		wb_end[wb_n++] = (start + len + BLK - 1) & ~(BLK - 1);
++	}
++}
++
++void mmu_map_nc(unsigned long start, unsigned long len)
++{
++	map(start, len, ATTR_NC);
++}
++
++/* uniLoader itself (code, blobs, fdt buffer, stack) and both copy targets. */
++void mmu_map_default(void)
++{
++	extern char _stack_end[];
++
++	mmu_map_wb(CONFIG_TEXT_BASE, (unsigned long)_stack_end - CONFIG_TEXT_BASE);
++	mmu_map_wb(CONFIG_PAYLOAD_ENTRY, (unsigned long)&kernel_size);
++	mmu_map_wb(CONFIG_RAMDISK_ENTRY, (unsigned long)&ramdisk_size);
++}
++
++/* Call after the mmu_map_* calls (they must run with the MMU still off). Returns 0 if the MMU is now on. */
++int mmu_enable(void)
++{
++	unsigned long sctlr, i;
++
++	if (current_el() != 1)
++		return -1;	/* only the EL1 regime is set up here */
++
++	l1[0] = 0x00000000UL | ATTR_DEV | AF | XN | D_BLOCK;
++	l1[1] = 0x40000000UL | ATTR_DEV | AF | XN | D_BLOCK;
++	l1[2] = (unsigned long)l2[0] | D_TABLE;
++	l1[3] = (unsigned long)l2[1] | D_TABLE;
++
++	/* Lines S-Boot may have left behind must not shadow what we wrote
++	 * with the cache off: invalidate every range we are about to cache. */
++	for (i = 0; i < (unsigned long)wb_n; i++) {
++		unsigned long a;
++		for (a = wb_start[i]; a < wb_end[i]; a += 64)
++			asm volatile("dc ivac, %0" :: "r"(a) : "memory");
++	}
++	asm volatile("dsb sy");
++
++	asm volatile("msr mair_el1, %0" :: "r"(0x44ff04UL));
++	/* T0SZ=32 (4 GB), WB WA walks, inner shareable, 4K, EPD1, IPS 36 bit */
++	asm volatile("msr tcr_el1, %0" :: "r"(32UL | (1UL << 8) | (1UL << 10) |
++					    (3UL << 12) | (1UL << 23) | (1UL << 32)));
++	asm volatile("msr ttbr0_el1, %0" :: "r"((unsigned long)l1));
++	asm volatile("isb; tlbi vmalle1; dsb sy; isb" ::: "memory");
++
++	asm volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
++	sctlr |= (1UL << 0) | (1UL << 2) | (1UL << 12);	/* M, C, I */
++	sctlr &= ~(1UL << 1);				/* no alignment faults */
++	asm volatile("msr sctlr_el1, %0; isb" :: "r"(sctlr) : "memory");
++	mmu_on = 1;
++	return 0;
++}
++
++int mmu_enabled(void)
++{
++	return mmu_on;
++}
++
++/* Never returns. With the MMU on: MMU + D-cache off first, then clean and
++ * invalidate every cacheable range (also catches lines dirtied after any
++ * earlier clean, e.g. the stack), I-cache + TLB invalidate, jump. */
++void __attribute__((noreturn)) mmu_off_and_jump(void *dt, void *entry)
++{
++	register unsigned long x0 asm("x0") = (unsigned long)dt;
++	register unsigned long x1 asm("x1") = (unsigned long)entry;
++	register unsigned long x2 asm("x2") = (unsigned long)wb_start;
++	register unsigned long x3 asm("x3") = (unsigned long)wb_end;
++	register unsigned long x4 asm("x4") = mmu_on ? (unsigned long)wb_n : 0;
++
++	asm volatile(
++	"	mov	x9, x1\n"
++	"	mov	x10, x2\n"
++	"	mov	x11, x3\n"
++	"	mov	x12, x4\n"
++	"	cbz	x12, 3f\n"
++	"	dsb	sy\n"
++	"	mrs	x5, sctlr_el1\n"
++	"	bic	x5, x5, #1\n"		/* M */
++	"	bic	x5, x5, #4\n"		/* C */
++	"	msr	sctlr_el1, x5\n"
++	"	isb\n"
++	"1:	ldr	x6, [x10], #8\n"	/* range start (uncached read: RAM) */
++	"	ldr	x7, [x11], #8\n"	/* range end */
++	"2:	dc	civac, x6\n"
++	"	add	x6, x6, #64\n"
++	"	cmp	x6, x7\n"
++	"	b.lo	2b\n"
++	"	subs	x12, x12, #1\n"
++	"	b.ne	1b\n"
++	"	dsb	sy\n"
++	"	ic	iallu\n"
++	"	tlbi	vmalle1\n"
++	"	dsb	sy\n"
++	"	isb\n"
++	"3:	mov	x1, xzr\n"
++	"	mov	x2, xzr\n"
++	"	mov	x3, xzr\n"
++	"	br	x9\n"
++	:: "r"(x0), "r"(x1), "r"(x2), "r"(x3), "r"(x4)
++	: "x5", "x6", "x7", "x9", "x10", "x11", "x12", "memory");
++	__builtin_unreachable();
++}
+diff --git a/board/samsung/board-beyond1lte.c b/board/samsung/board-beyond1lte.c
+index 6dca990..6748c04 100644
+--- a/board/samsung/board-beyond1lte.c
++++ b/board/samsung/board-beyond1lte.c
+@@ -20,11 +20,12 @@
+  * -> splash and stays there while the kernel and Arch come up.
+  * Table generated by d2s/splash/make-splash.py (run-length, 0xAARRGGBB).
+  */
++#include <main/boot.h>
+ #include "d2s_splash.h"
+ 
+ /*
+- * Runs with the MMU and caches off, so every store is a slow uncached device
+- * write: fill 4 pixels per 128-bit STP where possible (~4x fewer writes).
++ * The framebuffer is mapped normal non-cacheable (write-combining) when the
++ * MMU came up, device memory otherwise: fill 4 pixels per 128-bit STP.
+  */
+ static void draw_splash(void)
+ {
+@@ -58,6 +59,11 @@ int beyond1lte_init(void)
+ {
+ 	/* Allow framebuffer to be written to */
+ 	*(int*) (DECON_F_BASE + HW_SW_TRIG_CONTROL) = 0x1281;
++	/* Identity MMU so the splash and the 47 MB kernel copy are not done
++	 * one uncached device access at a time. */
++	mmu_map_default();
++	mmu_map_nc(FB_BASE, (unsigned long)splash_w * splash_h * 4);
++	mmu_enable();
+ 	draw_splash();
+ 	return 0;
+ }
+diff --git a/include/main/boot.h b/include/main/boot.h
+index d988e39..51f7093 100644
+--- a/include/main/boot.h
++++ b/include/main/boot.h
+@@ -18,6 +18,16 @@ extern void load_kernel_and_jump(unsigned int r0, unsigned int r1,
+                                  void* dtb_addr, void* kernel_entry);
+ #endif
+ 
++#ifdef __aarch64__
++// From arch/aarch64/mmu.c: optional identity MMU while copying
++void mmu_map_wb(unsigned long start, unsigned long len);
++void mmu_map_nc(unsigned long start, unsigned long len);
++void mmu_map_default(void);
++int mmu_enable(void);
++int mmu_enabled(void);
++void mmu_off_and_jump(void *dt, void *entry) __attribute__((noreturn));
++#endif
++
+ // From arch/<arch>/load-kernel.c
+ void arch_load_kernel(void* kernel, void* dt, void* ramdisk);
+ 

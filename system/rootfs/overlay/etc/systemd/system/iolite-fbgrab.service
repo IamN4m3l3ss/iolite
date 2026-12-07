@@ -1,0 +1,12 @@
+[Unit]
+Description=iolite panel stream for the PC viewer (tcp 9100, usb link only)
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/fbgrab --listen 9100 3 15
+Restart=always
+RestartSec=2
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

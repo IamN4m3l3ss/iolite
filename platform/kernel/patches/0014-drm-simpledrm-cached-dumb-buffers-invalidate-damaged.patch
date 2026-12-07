@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 00:13:33 +0100
+Subject: [PATCH 14/21] drm/simpledrm: cached dumb buffers, invalidate damaged
+ rows before the blit
+
+Write-combined dumb buffers (a681d7a28) fixed stale cache lines with
+GPU-rendered scanout buffers, but made the CPU blit read uncached memory:
+137 ms per full 1440x3040 frame. Map them cached again and invalidate the
+CPU cache for the damaged rows of the source before each blit
+(dcache_inval_poc; arm64, simpledrm is built in). Full frame now ~29 ms.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sysfb/simpledrm.c | 74 ++++++++++++++++++++++---------
+ 1 file changed, 54 insertions(+), 20 deletions(-)
+
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index 39f7ec0a0..9525937a8 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -13,6 +13,8 @@
+ #include <linux/slab.h>
+ #include <linux/regulator/consumer.h>
+ 
++#include <asm/cacheflush.h>
++
+ #include <drm/clients/drm_client_setup.h>
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_state_helper.h>
+@@ -554,8 +556,59 @@ static const u64 simpledrm_primary_plane_format_modifiers[] = {
+ 	DRM_SYSFB_PLANE_FORMAT_MODIFIERS,
+ };
+ 
++/*
++ * Dumb buffers are often rendered by another, non-coherent device (a GPU
++ * through Mesa's renderonly/kmsro: it allocates scanout buffers here and
++ * imports them), then read by the CPU blit. Nothing syncs buffers we export,
++ * so the cached vmap can hold lines from an earlier frame: stale fragments on
++ * the panel. Mapping them write-combined fixes that but makes the blit read
++ * uncached memory (~130 MB/s, 137 ms for a full 1440x3040 frame). Keep them
++ * cached and drop the CPU's copy of the damaged rows before each blit.
++ */
++static void simpledrm_invalidate_damage(struct drm_plane_state *old_state,
++					struct drm_plane_state *state)
++{
++#ifdef CONFIG_ARM64
++	struct drm_shadow_plane_state *shadow = to_drm_shadow_plane_state(state);
++	struct drm_framebuffer *fb = state->fb;
++	struct drm_atomic_helper_damage_iter iter;
++	struct drm_rect damage;
++	unsigned int y1 = UINT_MAX, y2 = 0;
++	unsigned long start;
++
++	if (!fb || shadow->data[0].is_iomem || !shadow->data[0].vaddr ||
++	    drm_gem_is_imported(fb->obj[0]))	/* imports: begin_cpu_access syncs */
++		return;
++
++	drm_atomic_helper_damage_iter_init(&iter, old_state, state);
++	drm_atomic_for_each_plane_damage(&iter, &damage) {
++		y1 = min_t(unsigned int, y1, damage.y1);
++		y2 = max_t(unsigned int, y2, damage.y2);
++	}
++	if (y1 >= y2)
++		return;
++
++	start = (unsigned long)shadow->data[0].vaddr + fb->offsets[0];
++	dcache_inval_poc(start + (unsigned long)y1 * fb->pitches[0],
++			 start + (unsigned long)y2 * fb->pitches[0]);
++#endif
++}
++
++static void simpledrm_primary_plane_helper_atomic_update(struct drm_plane *plane,
++							 struct drm_atomic_commit *state)
++{
++	simpledrm_invalidate_damage(drm_atomic_get_old_plane_state(state, plane),
++				    drm_atomic_get_new_plane_state(state, plane));
++	drm_sysfb_plane_helper_atomic_update(plane, state);
++}
++
+ static const struct drm_plane_helper_funcs simpledrm_primary_plane_helper_funcs = {
+-	DRM_SYSFB_PLANE_HELPER_FUNCS,
++	.begin_fb_access = drm_sysfb_plane_helper_begin_fb_access,
++	.end_fb_access = drm_gem_end_shadow_fb_access,
++	.atomic_check = drm_sysfb_plane_helper_atomic_check,
++	.atomic_update = simpledrm_primary_plane_helper_atomic_update,
++	.atomic_disable = drm_sysfb_plane_helper_atomic_disable,
++	.get_scanout_buffer = drm_sysfb_plane_helper_get_scanout_buffer,
+ };
+ 
+ static const struct drm_plane_funcs simpledrm_primary_plane_funcs = {
+@@ -822,28 +875,9 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 
+ DEFINE_DRM_GEM_FOPS(simpledrm_fops);
+ 
+-/*
+- * Dumb buffers are often rendered by another, non-coherent device (a GPU
+- * through Mesa's renderonly/kmsro: it allocates scanout buffers here and
+- * imports them) and then read back by the CPU blit in atomic_update. Nothing
+- * invalidates the CPU cache for buffers we own, so a cached vmap returns
+- * lines left over from the buffer's previous frame: stale fragments on the
+- * panel. Map them write-combined instead, like the GPU drivers do.
+- */
+-static struct drm_gem_object *simpledrm_gem_create_object(struct drm_device *dev, size_t size)
+-{
+-	struct drm_gem_shmem_object *shmem = kzalloc(sizeof(*shmem), GFP_KERNEL);
+-
+-	if (!shmem)
+-		return ERR_PTR(-ENOMEM);
+-	shmem->map_wc = true;
+-	return &shmem->base;
+-}
+-
+ static struct drm_driver simpledrm_driver = {
+ 	DRM_GEM_SHMEM_DRIVER_OPS,
+ 	DRM_FBDEV_SHMEM_DRIVER_OPS,
+-	.gem_create_object	= simpledrm_gem_create_object,
+ 	.name			= DRIVER_NAME,
+ 	.desc			= DRIVER_DESC,
+ 	.major			= DRIVER_MAJOR,

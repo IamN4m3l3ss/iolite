@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 16:39:03 +0100
+Subject: [PATCH 19/21] exynos9825-decon: drm_err_ratelimited (no
+ drm_warn_ratelimited)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/tiny/exynos9825-decon.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/tiny/exynos9825-decon.c b/drivers/gpu/drm/tiny/exynos9825-decon.c
+index 19a955e69..9ebb4c4e6 100644
+--- a/drivers/gpu/drm/tiny/exynos9825-decon.c
++++ b/drivers/gpu/drm/tiny/exynos9825-decon.c
+@@ -214,7 +214,7 @@ static void dsim_dcs(struct decon *dc, const u8 *buf, size_t len)
+ 	int ret = dsim_dcs_write_locked(dc, buf, len);
+ 
+ 	if (ret)
+-		drm_warn_ratelimited(&dc->drm, "DSI command 0x%02x (%zu bytes) failed: %d (FIFOCTRL 0x%08x)\n",
++		drm_err_ratelimited(&dc->drm, "DSI command 0x%02x (%zu bytes) failed: %d (FIFOCTRL 0x%08x)\n",
+ 				     buf[0], len, ret, readl(dc->dsim + DSIM_FIFOCTRL));
+ }
+ 

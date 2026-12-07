@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 17:04:24 +0100
+Subject: [PATCH 21/21] exynos9825-decon: check DPU power domain and clocks
+ before reading anything
+
+PMU DPU_STATUS, then CMU_TOP's DPU bus gate, then the CMU_DPU bus, DECON,
+DMA and DSIM0 gates; refuse to load (simpledrm stays) unless all are on.
+Snapshot without pending, counter and FIFO registers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts |   7 +-
+ drivers/gpu/drm/tiny/Kconfig                  |   1 +
+ drivers/gpu/drm/tiny/exynos9825-decon.c       | 123 +++++++++++++++++-
+ 3 files changed, 125 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index 16eb219a6..d3885f2e5 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -155,8 +155,11 @@ display-controller@19030000 {
+ 		compatible = "samsung,exynos9825-decon-handover";
+ 		reg = <0x0 0x19030000 0x10000>,
+ 		      <0x0 0x19071000 0x1000>,
+-		      <0x0 0x19080000 0x300>;
+-		reg-names = "decon", "idma-gf0", "dsim";
++		      <0x0 0x19080000 0x300>,
++		      <0x0 0x19002000 0x1000>,
++		      <0x0 0x1a242000 0x1000>;
++		reg-names = "decon", "idma-gf0", "dsim", "cmu-dpu", "cmu-top";
++		samsung,pmu-syscon = <&pmu_system_controller>;
+ 		interrupts = <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH>;
+ 		width-mm = <71>;
+ 		height-mm = <151>;
+diff --git a/drivers/gpu/drm/tiny/Kconfig b/drivers/gpu/drm/tiny/Kconfig
+index 863ccc20c..7ebfd3f03 100644
+--- a/drivers/gpu/drm/tiny/Kconfig
++++ b/drivers/gpu/drm/tiny/Kconfig
+@@ -63,6 +63,7 @@ config DRM_EXYNOS9825_DECON
+ 	select DRM_CLIENT_SELECTION
+ 	select DRM_GEM_DMA_HELPER
+ 	select DRM_KMS_HELPER
++	select MFD_SYSCON
+ 	help
+ 	  KMS driver for the display pipeline S-Boot leaves running on the
+ 	  Exynos 9825 (DECON0, GF0 IDMA, DSIM0, s6e3ha9 command-mode panel):
+diff --git a/drivers/gpu/drm/tiny/exynos9825-decon.c b/drivers/gpu/drm/tiny/exynos9825-decon.c
+index 9bd94d442..98ab02bc8 100644
+--- a/drivers/gpu/drm/tiny/exynos9825-decon.c
++++ b/drivers/gpu/drm/tiny/exynos9825-decon.c
+@@ -38,11 +38,13 @@
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
++#include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/regmap.h>
+ 
+ #include <drm/clients/drm_client_setup.h>
+ #include <drm/drm_atomic_helper.h>
+@@ -101,6 +103,36 @@
+ #define DSIM_EMPTY_PH_SFR		BIT(10)
+ #define DSIM_FULL_PL_SFR		BIT(9)
+ 
++/*
++ * Power and clocks (Samsung cal-if/exynos9820: flexpmu_cal_local, cmucal-sfr).
++ * Reading a block whose power domain is off or whose clock is forced off can
++ * stall the bus and hang the SoC, so nothing of DECON, IDMA or DSIM is read
++ * before this chain is checked, from always-on blocks inwards:
++ *   PMU DPU_STATUS bit 0 (always on; Samsung only touches CMU_DPU with it set)
++ *   CMU_TOP GATE_CLKCMU_DPU_BUS (always on), then CMU_DPU gates.
++ * Gate registers: bit 28 automatic (Q-channel) gating, bit 20 manual, bit 21
++ * the manual value. Only "manual and 0" is a forced-off clock.
++ */
++#define PMU_DPU_STATUS			0x1e04
++#define PMU_DPU_ON			BIT(0)
++#define CMU_TOP_GATE_DPU_BUS		0x054	/* in the 0x1a242000 page */
++#define CMU_GATE_MANUAL			BIT(20)
++#define CMU_GATE_CG_VAL			BIT(21)
++/* CMU_DPU gates, offsets in the 0x19002000 page */
++#define CMU_DPU_CMU_PCLK		0x000
++#define CMU_DPU_DECON0_PCLKM		0x008
++#define CMU_DPU_DECON0_PCLKS		0x00c
++#define CMU_DPU_DMA_PCLKM		0x028
++#define CMU_DPU_DMA_PCLKS		0x02c
++#define CMU_DPU_DSIM0_PCLKS		0x048
++#define CMU_DPU_AXI2APB_P0		0x080
++#define CMU_DPU_AXI2APB_P1		0x084
++#define CMU_DPU_ACLK_DECON		0x0a0
++#define CMU_DPU_ACLK_DMA		0x0a4
++#define CMU_DPU_LHM_AXI_P		0x0b4
++#define CMU_DPU_RSTNSYNC_BUSP		0x0e0
++#define CMU_DPU_XIU_P			0x0f8
++
+ /*
+  * s6e3ha9 davinci2 AOR range (normal mode, from the panel's luminance
+  * table: 2 nit .. 420 nit). Samsung also changes gamma between 56 and
+@@ -544,6 +576,73 @@ struct boot_state {
+ 	u32 base, in_con, src_size;
+ };
+ 
++static bool cmu_gate_open(u32 v)
++{
++	return !(v & CMU_GATE_MANUAL) || (v & CMU_GATE_CG_VAL);
++}
++
++/*
++ * 0: DECON, IDMA and DSIM may be read. -ENODEV: leave everything to
++ * simpledrm. *dsim_ok tells whether DSIM0 (brightness, on/off) is usable.
++ */
++static int decon_check_power(struct device *dev, bool *dsim_ok)
++{
++	static const struct { u16 off; const char *name; } core[] = {
++		{ CMU_DPU_CMU_PCLK, "cmu_dpu" }, { CMU_DPU_AXI2APB_P0, "axi2apb0" },
++		{ CMU_DPU_AXI2APB_P1, "axi2apb1" }, { CMU_DPU_LHM_AXI_P, "lhm_p" },
++		{ CMU_DPU_XIU_P, "xiu_p" }, { CMU_DPU_RSTNSYNC_BUSP, "busp" },
++		{ CMU_DPU_DECON0_PCLKM, "decon_pclkm" }, { CMU_DPU_DECON0_PCLKS, "decon_pclks" },
++		{ CMU_DPU_ACLK_DECON, "decon_aclk" }, { CMU_DPU_DMA_PCLKM, "dma_pclkm" },
++		{ CMU_DPU_DMA_PCLKS, "dma_pclks" }, { CMU_DPU_ACLK_DMA, "dma_aclk" },
++	};
++	struct platform_device *pdev = to_platform_device(dev);
++	struct resource *res;
++	void __iomem *top, *cmu;
++	struct regmap *pmu;
++	char line[512];
++	int len = 0, ret = 0;
++	u32 v, i;
++
++	pmu = syscon_regmap_lookup_by_phandle(dev->of_node, "samsung,pmu-syscon");
++	if (IS_ERR(pmu))
++		return dev_err_probe(dev, PTR_ERR(pmu), "no PMU\n");
++	if (regmap_read(pmu, PMU_DPU_STATUS, &v) || !(v & PMU_DPU_ON)) {
++		dev_err(dev, "DPU power domain is off (DPU_STATUS 0x%08x): not touching DECON\n", v);
++		return -ENODEV;
++	}
++
++	/* shared with the clock drivers: map without claiming */
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "cmu-top");
++	top = res ? devm_ioremap(dev, res->start, resource_size(res)) : NULL;
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "cmu-dpu");
++	cmu = res ? devm_ioremap(dev, res->start, resource_size(res)) : NULL;
++	if (!top || !cmu) {
++		dev_err(dev, "no cmu-top / cmu-dpu registers in DT\n");
++		return -ENODEV;
++	}
++
++	v = readl(top + CMU_TOP_GATE_DPU_BUS);
++	len += scnprintf(line + len, sizeof(line) - len, " top_dpu_bus=%08x", v);
++	if (!cmu_gate_open(v)) {
++		dev_err(dev, "DPU bus clock forced off (0x%08x): not touching DECON\n", v);
++		return -ENODEV;
++	}
++	for (i = 0; i < ARRAY_SIZE(core); i++) {
++		v = readl(cmu + core[i].off);
++		len += scnprintf(line + len, sizeof(line) - len, " %s=%08x", core[i].name, v);
++		if (!cmu_gate_open(v))
++			ret = -ENODEV;
++	}
++	v = readl(cmu + CMU_DPU_DSIM0_PCLKS);
++	len += scnprintf(line + len, sizeof(line) - len, " dsim0_pclks=%08x", v);
++	*dsim_ok = cmu_gate_open(v);
++
++	dev_info(dev, "power: DPU on,%s\n", line);
++	if (ret)
++		dev_err(dev, "a DECON/DMA/bus clock is forced off: not touching DECON\n");
++	return ret;
++}
++
+ /*
+  * Log what S-Boot left, before anything is written, so boots can be compared
+  * (normal power-on / reset vs a charger "LPM" boot: /run/bootmode). Only
+@@ -564,14 +663,20 @@ static void decon_log_regs(struct device *dev, const char *name, void __iomem *b
+ static void decon_log_boot_state(struct device *dev, void __iomem *regs,
+ 				 void __iomem *idma, void __iomem *dsim)
+ {
++	/*
++	 * Configuration and level-status registers only. Left out: interrupt
++	 * pending (DECON 0x4c/0x50, DSIM 0x50 INTSRC; write-1-to-clear in
++	 * Samsung's driver, but event registers all the same), counters (DECON
++	 * 0x78 HW_TE_CNT, DSIM 0x8c CMD_STATUS) and FIFO ports (DSIM 0x5c/0x60).
++	 */
+ 	static const u16 decon_offs[] = {
+-		0x000, 0x010, 0x030, 0x040, 0x044, 0x048, 0x04c, 0x050, 0x060, 0x070,
+-		0x074, 0x078, 0x090, 0x120, 0x200, 0x208, 0x214, 0x218, 0x230, 0x254,
++		0x000, 0x010, 0x030, 0x040, 0x044, 0x048, 0x060, 0x070, 0x074,
++		0x090, 0x120, 0x200, 0x208, 0x214, 0x218, 0x230, 0x254,
+ 	};
+ 	static const u16 idma_offs[] = { 0x008, 0x010, 0x018, 0x040 };
+-	static const u16 dsim_offs[] = {	/* not 0x5c PAYLOAD / 0x60 RXFIFO */
++	static const u16 dsim_offs[] = {
+ 		0x000, 0x008, 0x00c, 0x014, 0x018, 0x01c, 0x020, 0x02c, 0x03c, 0x04c,
+-		0x050, 0x054, 0x068, 0x080, 0x084, 0x088, 0x08c, 0x0a0,
++		0x054, 0x068, 0x080, 0x084, 0x088, 0x0a0,
+ 	};
+ 
+ 	decon_log_regs(dev, "decon", regs, decon_offs, ARRAY_SIZE(decon_offs));
+@@ -630,6 +735,7 @@ static int decon_probe(struct platform_device *pdev)
+ 	void __iomem *regs, *idma, *dsim;
+ 	struct boot_state bs;
+ 	struct drm_device *drm;
++	bool dsim_ok = false;
+ 	struct decon *dc;
+ 	int irq, ret;
+ 
+@@ -649,6 +755,15 @@ static int decon_probe(struct platform_device *pdev)
+ 	if (irq < 0)
+ 		return irq;
+ 
++	/* nothing below may read DECON/IDMA/DSIM unless this passes */
++	ret = decon_check_power(dev, &dsim_ok);
++	if (ret)
++		return ret;
++	if (!dsim_ok && dsim) {
++		dev_warn(dev, "DSIM0 clock forced off: no brightness / panel on-off\n");
++		dsim = NULL;
++	}
++
+ 	decon_log_boot_state(dev, regs, idma, dsim);
+ 	ret = decon_read_boot_state(dev, regs, idma, &bs);
+ 	if (ret)
