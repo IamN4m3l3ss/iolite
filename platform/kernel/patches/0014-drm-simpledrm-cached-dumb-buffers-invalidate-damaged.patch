@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Mon, 7 Dec 2026 00:13:33 +0100
-Subject: [PATCH 14/27] drm/simpledrm: cached dumb buffers, invalidate damaged
+Subject: [PATCH 14/28] drm/simpledrm: cached dumb buffers, invalidate damaged
  rows before the blit
 
 Write-combined dumb buffers (a681d7a28) fixed stale cache lines with

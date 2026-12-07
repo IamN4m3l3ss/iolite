@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 21:58:58 +0100
+Subject: [PATCH 28/28] phy: exynos9825-usbdrd: read-modify-write the HS tune
+
+The vendor changes only the fields the board tune lists and keeps the
+defaults of the rest (tx_rise, hsxv, tx_fsls, otg). Writing the whole
+register zeroed them; as a host, port resets ended in a connect change
+(-EAGAIN) and devices did not take an address.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/phy/samsung/phy-exynos9825-usbdrd.c | 26 +++++++++++++++++----
+ 1 file changed, 22 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/phy/samsung/phy-exynos9825-usbdrd.c b/drivers/phy/samsung/phy-exynos9825-usbdrd.c
+index 254a0476b..bd87bca56 100644
+--- a/drivers/phy/samsung/phy-exynos9825-usbdrd.c
++++ b/drivers/phy/samsung/phy-exynos9825-usbdrd.c
+@@ -94,6 +94,14 @@
+ #define EXYNOS9825_HSP_TUNE_D2S			0xF06C0507
+ /* host column: tx_vref=0xc, the rest as for the device */
+ #define EXYNOS9825_HSP_TUNE_D2S_HOST		0xC06C0507
++/*
++ * Only the fields the board tune lists (tx_vref 31:28, tx_res 22:21,
++ * tx_pre_emp 19:18, rx_sqrx 10:8, compdis 2:0); the vendor's
++ * phy_exynos_usb_v3p1_tune() read-modify-writes, keeping the defaults of
++ * the rest (tx_rise, hsxv, tx_fsls, otg). Zeroing those broke host
++ * reset/chirp: port resets ended in a connect change.
++ */
++#define EXYNOS9825_HSP_TUNE_D2S_MASK		0xF06C0707
+ 
+ /* HSP_TEST */
+ #define HSP_TEST_SIDDQ				BIT(24)
+@@ -257,6 +265,17 @@ static void exynos9825_usbdrd_phy_rewa_ready(struct exynos9825_usbdrd_phy *phy)
+ 		readl(regs + EXYNOS9825_USBCON_HSREWA_HSTK));
+ }
+ 
++static void exynos9825_usbdrd_phy_tune(struct exynos9825_usbdrd_phy *phy_drd)
++{
++	void __iomem *reg = phy_drd->regs + EXYNOS9825_USBCON_HSP_TUNE;
++	u32 val = readl(reg);
++
++	val &= ~EXYNOS9825_HSP_TUNE_D2S_MASK;
++	val |= phy_drd->host ? EXYNOS9825_HSP_TUNE_D2S_HOST : EXYNOS9825_HSP_TUNE_D2S;
++	writel(val, reg);
++	dev_dbg(phy_drd->dev, "hsp_tune %08x\n", val);
++}
++
+ /*
+  * Device: VBUS/B-valid forced (no VBUS sensing on this board), D+/D-
+  * pull-downs off, device tune. Host: the 15k D+/D- pull-downs a host
+@@ -281,8 +300,7 @@ static void exynos9825_usbdrd_phy_apply_mode(struct exynos9825_usbdrd_phy *phy_d
+ 	}
+ 	writel(utmi, regs + EXYNOS9825_USBCON_UTMI);
+ 	writel(hsp, regs + EXYNOS9825_USBCON_HSP);
+-	writel(phy_drd->host ? EXYNOS9825_HSP_TUNE_D2S_HOST : EXYNOS9825_HSP_TUNE_D2S,
+-	       regs + EXYNOS9825_USBCON_HSP_TUNE);
++	exynos9825_usbdrd_phy_tune(phy_drd);
+ }
+ 
+ static int exynos9825_usbdrd_phy_set_mode(struct phy *phy, enum phy_mode mode,
+@@ -393,8 +411,8 @@ static int exynos9825_usbdrd_phy_init(struct phy *phy)
+ 	writel(reg, regs + EXYNOS9825_USBCON_UTMI);
+ 	writel(reg_hsp, regs + EXYNOS9825_USBCON_HSP);
+ 
+-	/* Board HS PHY tune (d2s usb_hs_tune, device values) */
+-	writel(EXYNOS9825_HSP_TUNE_D2S, regs + EXYNOS9825_USBCON_HSP_TUNE);
++	/* Board HS PHY tune (d2s usb_hs_tune) */
++	exynos9825_usbdrd_phy_tune(phy_drd);
+ 
+ 	/* Take the HS PHY out of power-down (SIDDQ off) */
+ 	reg = readl(regs + EXYNOS9825_USBCON_HSP_TEST);

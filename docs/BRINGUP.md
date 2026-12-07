@@ -550,5 +550,13 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
   and reset every few seconds: the 9825 PHY driver stayed a device port in host mode.
   Fixed with phy set_mode (vendor phy_exynos_usb_v3p1_config_host_mode: D+/D- pull-downs on,
   no forced VBUS/B-valid, no VBUSVLDEXT pull-up, host tune tx_vref 0xc = 0xC06C0507).
-- Config: TYPEC=y, TYPEC_MAX77705=y, USB_UAS=m, EXFAT_FS=m, NTFS3_FS=m (USB Ethernet
+- Stick on an OTG adapter, debug log: attach, VBUS on, PHY host mode all fine, then every
+  root-port reset ended in a connect change (port_wait_reset -EAGAIN) and the device took
+  no address. Our PHY wrote the whole HSP_TUNE register (0xF06C0507), zeroing tx_rise, hsxv,
+  tx_fsls and otg; the vendor read-modify-writes only the listed fields. Now RMW: host
+  0xC16F3537, device 0xF16F3537. Also tried: USB 2.0 LPM off on the root port (kept).
+- dev/usb-role-test.sh: forced host role for a few seconds and back, run detached on the phone.
+- Debug: CONFIG_DYNAMIC_DEBUG=y; echo "file drivers/usb/typec/max77705.c +pt" etc. into
+  /proc/dynamic_debug/control (also phy-exynos9825-usbdrd.c, usb/core/hub.c).
+- Config: TYPEC=y, TYPEC_MAX77705=y, USB_UAS=m, EXFAT_FS=m, NTFS3_FS=m, ISO9660_FS=m, UDF_FS=m (USB Ethernet
   RTL8152/AX88179/CDC ether/NCM were modules already).
