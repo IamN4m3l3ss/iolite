@@ -2,9 +2,9 @@ import QtQuick
 import Iolite.Theme
 import "Format.js" as F
 
-// Running processes, Windows style: search, filters, sortable columns with
-// load-tinted cells. Tapping a row pins that process in a card above the
-// list, so it stays put while the list keeps re-sorting.
+// Running processes: search, a scope switch, sortable CPU / GPU / memory
+// columns with load bars. Tapping a row pins that process in a card above
+// the list, so it stays put while the list keeps re-sorting.
 Item {
     id: page
     signal message(string text, bool error)
@@ -28,39 +28,53 @@ Item {
     }
     Timer { id: disarm; interval: 3000; onTriggered: page.armed = false }
 
-    // ---- search + filters ----
+    // A stable tonal colour per name, for the letter avatars
+    readonly property var avatarColors: [Theme.m3primary, Theme.m3secondary, Theme.m3tertiary]
+    function avatarColor(name) {
+        let h = 0
+        for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) | 0
+        return avatarColors[Math.abs(h) % avatarColors.length]
+    }
+    function pct(x) { return x >= 0.0005 ? (x * 100).toFixed(x < 0.1 ? 1 : 0) + "%" : "0%" }
+
+    // column positions, right-aligned values
+    readonly property real colMem: 72
+    readonly property real colGpu: 58
+    readonly property real colCpu: 58
+
+    // ---- search + scope ----
     Column {
         id: top
         x: Theme.pad
         y: Theme.gap
         width: parent.width - Theme.pad * 2
-        spacing: Theme.gap
+        spacing: 10
 
         Rectangle {
             width: parent.width
-            height: Theme.touch
-            radius: height / 2
+            height: 52
+            radius: 26
             color: Theme.m3surfaceContainerHigh
             border.width: search.activeFocus ? 2 : 0
             border.color: Theme.m3primary
-            // magnifier
-            Item {
-                x: 16; anchors.verticalCenter: parent.verticalCenter
-                width: 16; height: 16
-                Rectangle { width: 11; height: 11; radius: 6; color: "transparent"; border.width: 2; border.color: Theme.m3onSurfaceVariant }
-                Rectangle { x: 9; y: 11; width: 7; height: 2; radius: 1; rotation: 45; color: Theme.m3onSurfaceVariant }
+            MaterialIcon {
+                x: 18
+                anchors.verticalCenter: parent.verticalCenter
+                text: "search"
+                size: 22
+                color: Theme.m3onSurfaceVariant
             }
             TextInput {
                 id: search
                 anchors.left: parent.left
-                anchors.leftMargin: 44
+                anchors.leftMargin: 52
                 anchors.right: clear.left
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 color: Theme.m3onSurface
                 selectionColor: Theme.m3primaryContainer
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
+                font.pixelSize: Theme.fontBody + 1
                 clip: true
                 inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                 onTextChanged: ProcessList.search = text
@@ -71,73 +85,64 @@ Item {
                     font: search.font
                 }
             }
-            Text {
+            MaterialIcon {
                 id: clear
                 anchors.right: parent.right
                 anchors.rightMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
                 visible: search.text !== ""
-                text: "✕"
+                text: "close"
+                size: 20
                 color: Theme.m3onSurfaceVariant
-                font.pixelSize: Theme.fontBody
                 MouseArea { anchors.fill: parent; anchors.margins: -12; onClicked: search.text = "" }
             }
         }
 
-        Flickable {
+        Segmented {
             width: parent.width
-            height: 36
-            contentWidth: chips.width
-            boundsBehavior: Flickable.StopAtBounds
-            clip: true
-            Row {
-                id: chips
-                spacing: Theme.gap
-                Repeater {
-                    model: [["mine", "My apps"], ["others", "Other users"], ["kernel", "Kernel"], ["all", "Everything"]]
-                    delegate: Chip {
-                        required property var modelData
-                        text: modelData[1]
-                        selected: ProcessList.scope === modelData[0]
-                        onClicked: ProcessList.scope = modelData[0]
-                    }
-                }
-                Rectangle { width: 1; height: 24; anchors.verticalCenter: parent.verticalCenter; color: Theme.m3outlineVariant }
-                Chip { text: "Active"; selected: ProcessList.activeOnly; onClicked: ProcessList.activeOnly = !selected }
-                Chip { text: "Using GPU"; selected: ProcessList.gpuOnly; onClicked: ProcessList.gpuOnly = !selected }
-            }
+            options: [["mine", "My apps"], ["others", "Other users"], ["kernel", "Kernel"], ["all", "All"]]
+            current: ProcessList.scope
+            onPicked: key => ProcessList.scope = key
         }
     }
 
     // ---- the pinned process ----
-    Rectangle {
+    Card {
         id: card
         x: Theme.pad
         anchors.top: top.bottom
-        anchors.topMargin: Theme.gap
+        anchors.topMargin: page.pinnedPid >= 0 ? 12 : 0
         width: parent.width - Theme.pad * 2
-        height: page.pinnedPid >= 0 ? cardCol.height + Theme.pad * 2 : 0
-        radius: Theme.radiusLarge
-        color: Theme.m3surfaceContainerHigh
-        border.width: 1
-        border.color: Theme.alpha(Theme.m3primary, 0.5)
+        height: page.pinnedPid >= 0 ? cardCol.height + 32 : 0
+        color: Theme.m3surfaceContainer
         clip: true
         opacity: page.pinnedPid >= 0 ? 1 : 0
         Behavior on height { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
         Behavior on opacity { NumberAnimation { duration: Theme.durationShort } }
+        Behavior on anchors.topMargin { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
 
         Column {
             id: cardCol
-            x: Theme.pad
-            y: Theme.pad
-            width: parent.width - Theme.pad * 2
-            spacing: Theme.gap
+            x: 16
+            y: 16
+            width: parent.width - 32
+            spacing: 12
             Item {
                 width: parent.width
-                height: titleCol.height
+                height: 52
+                Avatar {
+                    id: bigAvatar
+                    size: 52
+                    name: page.pinned.name || ""
+                    kernel: page.pinned.kernel || false
+                    hue: page.avatarColor(name)
+                }
                 Column {
-                    id: titleCol
-                    width: parent.width - 48
+                    anchors.left: bigAvatar.right
+                    anchors.leftMargin: 14
+                    anchors.right: closeBtn.left
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
                     spacing: 2
                     Text {
                         width: parent.width
@@ -145,10 +150,12 @@ Item {
                         text: page.pinned.name || ""
                         color: Theme.m3onSurface
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontTitle + 2
+                        font.pixelSize: Theme.fontTitle + 3
                         font.weight: Font.Bold
                     }
                     Text {
+                        width: parent.width
+                        elide: Text.ElideRight
                         text: page.pinned.gone ? "exited" : (page.pinned.user || "") + " · PID " + (page.pinned.pid || "")
                               + " · " + (page.pinned.state || "")
                         color: page.pinned.gone ? Theme.m3error : Theme.m3onSurfaceVariant
@@ -157,10 +164,12 @@ Item {
                     }
                 }
                 Rectangle {
+                    id: closeBtn
                     anchors.right: parent.right
-                    width: 36; height: 36; radius: 18
-                    color: closeArea.pressed ? Theme.m3surfaceContainerHighest : "transparent"
-                    Text { anchors.centerIn: parent; text: "✕"; color: Theme.m3onSurfaceVariant; font.pixelSize: Theme.fontTitle }
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 40; height: 40; radius: 20
+                    color: closeArea.pressed ? Theme.m3surfaceContainerHighest : Theme.m3surfaceContainerHigh
+                    MaterialIcon { anchors.centerIn: parent; text: "close"; size: 20; color: Theme.m3onSurfaceVariant }
                     MouseArea { id: closeArea; anchors.fill: parent; anchors.margins: -6; onClicked: page.pin(-1) }
                 }
             }
@@ -170,25 +179,38 @@ Item {
                     ["CPU", page.pinned.cpu !== undefined ? (page.pinned.cpu * 100).toFixed(1) + "%" : "–"],
                     ["Memory", F.bytes(page.pinned.mem)],
                     ["GPU", page.pinned.gpu !== undefined ? (page.pinned.gpu * 100).toFixed(1) + "%" : "–"],
-                    ["Threads", String(page.pinned.threads || "–")],
                     ["Running for", page.pinned.start !== undefined ? F.duration(System.uptime - page.pinned.start) : "–"],
-                ].concat(page.pinned.gpuMem > 0 ? [["Graphics memory", F.bytes(page.pinned.gpuMem)]] : [])
+                    ["Threads", String(page.pinned.threads || "–")],
+                    ["Graphics memory", page.pinned.gpuMem > 0 ? F.bytes(page.pinned.gpuMem) : "–"],
+                ]
             }
-            Text {
+            Rectangle {
                 width: parent.width
-                wrapMode: Text.WrapAnywhere
-                maximumLineCount: 3
-                elide: Text.ElideRight
-                text: page.pinned.command || ""
-                color: Theme.m3onSurfaceVariant
-                font.family: Theme.monoFamily
-                font.pixelSize: Theme.fontSmall
+                height: cmd.height + 20
+                radius: Theme.radiusInner
+                color: Theme.m3surfaceContainerHigh
+                visible: (page.pinned.command || "") !== ""
+                Text {
+                    id: cmd
+                    x: 14; y: 10
+                    width: parent.width - 28
+                    wrapMode: Text.WrapAnywhere
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                    text: page.pinned.command || ""
+                    color: Theme.m3onSurfaceVariant
+                    font.family: Theme.monoFamily
+                    font.pixelSize: Theme.fontSmall
+                }
             }
             Row {
                 visible: !page.pinned.kernel && !page.pinned.gone
-                spacing: Theme.gap
+                spacing: 8
                 Button {
                     text: "End"
+                    icon: "close"
+                    fill: Theme.m3secondaryContainer
+                    ink: Theme.m3onSurface
                     onClicked: {
                         const err = Processes.stop(page.pinnedPid, false)
                         page.message(err === "" ? "Asked " + page.pinned.name + " to quit" : err, err !== "")
@@ -196,7 +218,8 @@ Item {
                     }
                 }
                 Button {
-                    text: page.armed ? "Tap again to force stop" : "Force stop"
+                    text: page.armed ? "Confirm" : "Force stop"
+                    icon: page.armed ? "warning" : "dangerous"
                     fill: page.armed ? Theme.m3error : Theme.m3errorContainer
                     ink: page.armed ? Theme.m3onError : Theme.m3error
                     onClicked: {
@@ -220,28 +243,47 @@ Item {
         id: columns
         x: Theme.pad
         anchors.top: card.bottom
-        anchors.topMargin: page.pinnedPid >= 0 ? Theme.gap * 1.5 : 0
+        anchors.topMargin: 10
         width: parent.width - Theme.pad * 2
-        height: 36
+        height: 34
 
         component Header: Item {
             id: h
             property string key
             property string label
-            property int align: Text.AlignRight
+            property bool leading: false
             readonly property bool current: ProcessList.sortKey === key
             height: parent.height
-            Text {
-                anchors.fill: parent
-                anchors.leftMargin: h.align === Text.AlignLeft ? Theme.pad : 0
-                anchors.rightMargin: h.align === Text.AlignRight ? 10 : 0
-                horizontalAlignment: h.align
-                verticalAlignment: Text.AlignVCenter
-                text: h.label + (h.current ? (ProcessList.descending ? " ▾" : " ▴") : "")
-                color: h.current ? Theme.m3primary : Theme.m3onSurfaceVariant
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall
-                font.weight: h.current ? Font.DemiBold : Font.Normal
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.right: h.leading ? undefined : parent.right
+                anchors.left: h.leading ? parent.left : undefined
+                width: hRow.implicitWidth + 18
+                height: 28
+                radius: 14
+                color: h.current ? Theme.alpha(Theme.m3primary, 0.16) : "transparent"
+                Behavior on color { ColorAnimation { duration: Theme.durationShort } }
+                Row {
+                    id: hRow
+                    anchors.centerIn: parent
+                    spacing: 2
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: h.label
+                        color: h.current ? Theme.m3primary : Theme.m3onSurfaceVariant
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: h.current ? Font.Bold : Font.Medium
+                        font.features: { "tnum": 1 }
+                    }
+                    MaterialIcon {
+                        visible: h.current
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: ProcessList.descending ? "arrow_downward" : "arrow_upward"
+                        size: 14
+                        color: Theme.m3primary
+                    }
+                }
             }
             MouseArea {
                 anchors.fill: parent
@@ -251,28 +293,30 @@ Item {
                 }
             }
         }
-        Header { key: "name"; label: "Name (" + ProcessList.count + ")"; align: Text.AlignLeft; x: 0; width: parent.width - 222 }
-        Header { key: "cpu"; label: "CPU"; x: parent.width - 222; width: 66 }
-        Header { key: "gpu"; label: "GPU"; x: parent.width - 154; width: 66 }
-        Header { key: "mem"; label: "Memory"; x: parent.width - 86; width: 86 }
+        Header { key: "name"; label: "Name · " + ProcessList.count; leading: true; x: 0; width: parent.width - page.colCpu - page.colGpu - page.colMem - 12 }
+        Header { key: "cpu"; label: "CPU"; x: parent.width - page.colMem - page.colGpu - page.colCpu - 12; width: page.colCpu }
+        Header { key: "gpu"; label: "GPU"; x: parent.width - page.colMem - page.colGpu - 12; width: page.colGpu }
+        Header { key: "mem"; label: "Memory"; x: parent.width - page.colMem - 12; width: page.colMem + 12 }
     }
 
-    // ---- the list ----
+    // ---- the list: one rounded group, tight gaps between rows ----
     property alias listView: list      // for --autoscroll
     ListView {
         id: list
         anchors.top: columns.bottom
+        anchors.topMargin: 4
         anchors.bottom: parent.bottom
         width: parent.width
         clip: true
         model: ProcessList
-        spacing: 2
+        spacing: 3
         boundsBehavior: Flickable.StopAtBounds
         cacheBuffer: 600
         displaced: Transition { NumberAnimation { properties: "y"; duration: Theme.duration; easing.type: Easing.OutCubic } }
 
         delegate: Rectangle {
             id: row
+            required property int index
             required property int pid
             required property string name
             required property string user
@@ -281,30 +325,45 @@ Item {
             required property real mem
             required property real gpu
             readonly property bool pinned: page.pinnedPid === pid
+            readonly property real outer: 24
+            readonly property real inner: 8
 
             x: Theme.pad
             width: ListView.view.width - Theme.pad * 2
-            height: 54
-            radius: Theme.radiusSmall + 4
+            height: 62
+            topLeftRadius: index === 0 ? outer : inner
+            topRightRadius: topLeftRadius
+            bottomLeftRadius: index === list.count - 1 ? outer : inner
+            bottomRightRadius: bottomLeftRadius
             color: pinned ? Theme.m3primaryContainer : (tap.pressed ? Theme.m3surfaceContainerHigh : Theme.m3surfaceContainer)
+            Behavior on color { ColorAnimation { duration: Theme.durationShort } }
 
             MouseArea {
                 id: tap
                 anchors.fill: parent
                 onClicked: page.pin(row.pinned ? -1 : row.pid)
             }
-            Column {
-                x: Theme.pad
+            Avatar {
+                id: avatar
+                x: 12
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - 222 - Theme.pad
-                spacing: 1
+                name: row.name
+                kernel: row.kernel
+                hue: page.avatarColor(row.name)
+            }
+            Column {
+                anchors.left: avatar.right
+                anchors.leftMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - 12 - avatar.width - 12 - page.colCpu - page.colGpu - page.colMem - 16
+                spacing: 2
                 Text {
                     width: parent.width
                     elide: Text.ElideRight
                     text: row.name
                     color: row.pinned ? Theme.m3onPrimaryContainer : (row.kernel ? Theme.m3onSurfaceVariant : Theme.m3onSurface)
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
+                    font.pixelSize: Theme.fontBody + 1
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -314,46 +373,33 @@ Item {
                     color: Theme.m3onSurfaceVariant
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSmall
+                    font.features: { "tnum": 1 }
                 }
             }
-            // load-tinted cells, like Windows: the busier, the warmer
-            component Cell: Rectangle {
-                property alias text: label.text
-                height: parent.height - 8
-                anchors.verticalCenter: parent.verticalCenter
-                radius: Theme.radiusSmall
-                Text {
-                    id: label
-                    anchors.right: parent.right
-                    anchors.rightMargin: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Theme.m3onSurface
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                }
+            Value {
+                x: parent.width - page.colMem - page.colGpu - page.colCpu - 12
+                width: page.colCpu
+                text: page.pct(row.cpu)
+                level: row.cpu * 4
+                accent: Theme.m3primary
             }
-            function pct(x) { return x >= 0.0005 ? (x * 100).toFixed(x < 0.1 ? 1 : 0) + "%" : "0%" }
-            Cell {
-                x: parent.width - 222
-                width: 64
-                color: Theme.alpha(Theme.m3tertiary, Math.min(0.55, row.cpu * 4))
-                text: row.pct(row.cpu)
+            Value {
+                x: parent.width - page.colMem - page.colGpu - 12
+                width: page.colGpu
+                text: page.pct(row.gpu)
+                level: row.gpu * 3
+                accent: Theme.m3tertiary
             }
-            Cell {
-                x: parent.width - 154
-                width: 64
-                color: Theme.alpha(Theme.m3primary, Math.min(0.55, row.gpu * 3))
-                text: row.pct(row.gpu)
-            }
-            Cell {
-                x: parent.width - 86
-                width: 84
-                color: Theme.alpha(Theme.m3secondary, System.memTotal > 0 ? Math.min(0.55, row.mem / System.memTotal * 12) : 0)
+            Value {
+                x: parent.width - page.colMem - 12
+                width: page.colMem
                 text: row.mem > 0 ? F.bytes(row.mem) : "–"
+                level: System.memTotal > 0 ? row.mem / System.memTotal * 12 : 0
+                accent: Theme.m3secondary
             }
         }
 
-        footer: Item { width: 1; height: Theme.pad }
+        footer: Item { width: 1; height: 100 }      // clear of the floating nav bar
 
         Text {
             anchors.centerIn: parent
@@ -362,6 +408,70 @@ Item {
             color: Theme.m3onSurfaceVariant
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
+        }
+    }
+
+    // value over a short load bar, both right-aligned
+    component Value: Item {
+        id: v
+        property alias text: vText.text
+        property real level: 0
+        property color accent
+        height: 62
+        Text {
+            id: vText
+            anchors.right: parent.right
+            y: 17
+            color: Theme.m3onSurface
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontBody
+            font.weight: Font.Medium
+            font.features: { "tnum": 1 }
+        }
+        Rectangle {
+            anchors.right: parent.right
+            y: 39
+            width: parent.width - 10
+            height: 4
+            radius: 2
+            color: Theme.alpha(v.accent, 0.15)
+            Rectangle {
+                anchors.right: parent.right
+                height: parent.height
+                radius: 2
+                width: v.level > 0.002 ? Math.max(4, Math.min(1, v.level) * parent.width) : 0
+                color: v.accent
+            }
+        }
+    }
+
+    // first letter on a tonal squircle; kernel threads get a gear
+    component Avatar: Rectangle {
+        id: a
+        property string name
+        property bool kernel
+        property int size: 40
+        property color hue: Theme.m3primary
+        readonly property color tone: kernel ? Theme.m3onSurfaceVariant : hue
+        width: size
+        height: size
+        radius: size * 0.34
+        color: Theme.alpha(tone, 0.16)
+        Text {
+            visible: !a.kernel
+            anchors.centerIn: parent
+            text: a.name.replace(/^[^A-Za-z0-9]+/, "").charAt(0).toUpperCase()
+            color: a.tone
+            font.family: Theme.fontFamily
+            font.pixelSize: a.size * 0.45
+            font.weight: Font.Bold
+        }
+        MaterialIcon {
+            visible: a.kernel
+            anchors.centerIn: parent
+            text: "settings"
+            size: a.size * 0.5
+            color: a.tone
         }
     }
 }

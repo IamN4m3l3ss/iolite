@@ -10,22 +10,24 @@ Rectangle {
     property color barColor: Theme.m3primary
     property color barColor2: Theme.alpha(Theme.m3primary, 0.35)
 
-    implicitHeight: 8
+    implicitHeight: 10
     radius: height / 2
     color: Theme.m3surfaceContainerHighest
-    clip: true
 
     Rectangle {
-        id: first
-        height: parent.height
-        width: Math.max(0, Math.min(1, parent.value)) * parent.width
-        radius: parent.radius
-        color: parent.barColor
-    }
-    Rectangle {
+        id: second
         x: first.width
         height: parent.height
         width: Math.max(0, Math.min(1 - parent.value, parent.value2)) * parent.width
+        radius: parent.radius
         color: parent.barColor2
+    }
+    Rectangle {
+        id: first
+        height: parent.height
+        width: Math.max(parent.height, Math.max(0, Math.min(1, parent.value)) * parent.width)
+        visible: parent.value > 0
+        radius: parent.radius
+        color: parent.barColor
     }
 }

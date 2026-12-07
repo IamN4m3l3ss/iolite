@@ -1,9 +1,11 @@
 import QtQuick
 import Iolite.Theme
 
-// Full view of one resource: big value, 60 s graph, stats, extra content.
+// Full view of one resource: a hero card (icon, big value, 60 s graph), the
+// stats as tiles, then any extra content.
 Flickable {
     id: d
+    property string icon
     property string value
     property string caption
     property color accent: Theme.m3primary
@@ -15,7 +17,7 @@ Flickable {
     property var stats: []
     default property alias content: extra.data
 
-    contentHeight: col.height + Theme.pad * 2
+    contentHeight: col.height + 110        // clear of the floating nav bar
     boundsBehavior: Flickable.StopAtBounds
     clip: true
 
@@ -24,50 +26,58 @@ Flickable {
         x: Theme.pad
         y: Theme.gap
         width: d.width - Theme.pad * 2
-        spacing: Theme.pad
-        Column {
-            spacing: 2
-            Text {
-                text: d.value
-                color: d.accent
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontDisplay
-                font.weight: Font.Bold
-            }
-            Text {
-                visible: text !== ""
-                text: d.caption
-                color: Theme.m3onSurfaceVariant
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
+        spacing: 12
+
+        Card {
+            width: parent.width
+            height: hero.height + 32
+            Column {
+                id: hero
+                x: 16
+                y: 16
+                width: parent.width - 32
+                spacing: 14
+                Row {
+                    spacing: 14
+                    IconBadge { id: badge; icon: d.icon; accent: d.accent; size: 52; filled: true }
+                    Column {
+                        anchors.verticalCenter: badge.verticalCenter
+                        Text {
+                            text: d.value
+                            color: d.accent
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontDisplay + 2
+                            font.weight: Font.Bold
+                            font.features: { "tnum": 1 }
+                        }
+                        Text {
+                            visible: text !== ""
+                            text: d.caption
+                            color: Theme.m3onSurfaceVariant
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontBody
+                        }
+                    }
+                }
+                FramedGraph {
+                    id: graph
+                    visible: d.showGraph
+                    width: parent.width
+                    height: 200
+                    color: d.accent
+                    length: System.historyLength
+                }
             }
         }
-        FramedGraph {
-            id: graph
-            visible: d.showGraph
-            width: parent.width
-            height: 220
-            color: d.accent
-            length: System.historyLength
-        }
-        Rectangle {
-            width: parent.width
-            height: stats.height + Theme.pad * 2
-            radius: Theme.radiusLarge
-            color: Theme.m3surfaceContainer
+        StatGrid {
             visible: d.stats.length > 0
-            StatGrid {
-                id: stats
-                x: Theme.pad
-                y: Theme.pad
-                width: parent.width - Theme.pad * 2
-                model: d.stats
-            }
+            width: parent.width
+            model: d.stats
         }
         Column {
             id: extra
             width: parent.width
-            spacing: Theme.pad
+            spacing: 12
         }
     }
 }

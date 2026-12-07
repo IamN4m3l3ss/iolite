@@ -497,3 +497,18 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
   1.5 s): sampling now runs on worker threads, graphs are a C++ scene-graph item
   (HistoryGraph), the overview only updates while visible. `--autoscroll=1` measures the
   process list: 60 fps, worst gap ~20 ms. IOLITE_MONITOR_TIMING=1 logs the costs.
+- fbgrab keeps the dmabuf path across compositor restarts (only a protocol error turns it
+  off); a restart used to drop it to shm for good and bring the stalls back.
+
+## UI direction + iolite-monitor redesign (2026-12-07)
+
+- Look: towards Caelestia / Noctalia shells. Material 3 expressive roles from Iolite.Theme,
+  cards (radius 28) with Material Symbols icon badges, tonal tiles inside, connected
+  segmented buttons, floating pill navigation, short spring motion (<= 300 ms), no hint text.
+- Fonts: Inter (UI, tabular figures for numbers) and JetBrains Mono (inter-font,
+  ttf-jetbrains-mono); icons: Material Symbols Rounded (ttf-material-symbols-variable),
+  Iolite.Theme MaterialIcon.
+- iolite-monitor: bento overview (CPU wide with cluster clocks, arc gauges for GPU and
+  memory, sparkline cards), detail views as hero card + stat tiles, process list as one
+  rounded group with letter avatars and load bars; scopes My apps / Other users / Kernel /
+  All (the Active and Using GPU filters are gone: the sort columns cover them).

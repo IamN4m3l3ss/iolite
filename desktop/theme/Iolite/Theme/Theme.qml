@@ -35,8 +35,8 @@ QtObject {
     property color m3errorContainer: "#4d1717"
 
     // --- type ---
-    property string fontFamily: "DejaVu Sans"
-    property string monoFamily: "DejaVu Sans Mono"
+    property string fontFamily: "Inter"                 // inter-font
+    property string monoFamily: "JetBrains Mono"        // ttf-jetbrains-mono
     property int fontSmall: 11
     property int fontBody: 13
     property int fontTitle: 16
@@ -47,6 +47,8 @@ QtObject {
     property int radiusSmall: 8
     property int radius: 16
     property int radiusLarge: 24
+    property int radiusCard: 28     // cards, drawers
+    property int radiusInner: 18    // tiles inside a card
     property int gap: 8
     property int pad: 16
     property int touch: 44          // minimum touch target
@@ -54,6 +56,7 @@ QtObject {
     // --- motion ---
     property int durationShort: 120
     property int duration: 220
+    property int durationLong: 300
 
     // --- this panel: dead pixels at a window's top-right ---
     property int deadCornerWidth: 64

@@ -1,5 +1,3 @@
-# Packages installed on top of the Arch Linux ARM base (pacman -Qqe on the phone).
-# Reinstall: pacman -S --needed - < packages.txt (after stripping comments)
 archlinuxarm-keyring
 base
 btrfs-progs
@@ -11,6 +9,7 @@ foot
 gcc
 glmark2
 grim
+inter-font
 librsvg
 linux-aarch64
 linux-firmware
@@ -20,19 +19,23 @@ mesa
 mesa-utils
 meson
 nano
-net-tools
 netctl
+net-tools
 ninja
 openssh
+# Packages installed on top of the Arch Linux ARM base (pacman -Qqe on the phone).
 pkgconf
 python
 python-pillow
 quickshell
+# Reinstall: pacman -S --needed - < packages.txt (after stripping comments)
 rust
 scenefx
 strace
 sudo
 ttf-dejavu
+ttf-jetbrains-mono
+ttf-material-symbols-variable
 vkmark
 vulkan-panfrost
 vulkan-tools
@@ -40,4 +43,3 @@ wayland-protocols
 which
 wlroots0.20
 zram-generator
-ttf-material-symbols-variable

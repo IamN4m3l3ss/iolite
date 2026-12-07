@@ -401,8 +401,6 @@ void ProcessFilter::setSortKey(const QString &k)
 void ProcessFilter::setScope(const QString &s) { if (s != m_scope) { m_scope = s; update(); } }
 void ProcessFilter::setDescending(bool d) { if (d != m_descending) { m_descending = d; update(); } }
 void ProcessFilter::setSearch(const QString &s) { if (s != m_search) { m_search = s; update(); } }
-void ProcessFilter::setActiveOnly(bool on) { if (on != m_activeOnly) { m_activeOnly = on; update(); } }
-void ProcessFilter::setGpuOnly(bool on) { if (on != m_gpuOnly) { m_gpuOnly = on; update(); } }
 
 bool ProcessFilter::filterAcceptsRow(int row, const QModelIndex &parent) const
 {
@@ -413,10 +411,6 @@ bool ProcessFilter::filterAcceptsRow(int row, const QModelIndex &parent) const
         : m_scope == "mine" ? (kernel || !mine)
         : m_scope == "others" ? (kernel || mine)
         : false)
-        return false;
-    if (m_activeOnly && i.data(ProcessModel::CpuRole).toDouble() <= 0)
-        return false;
-    if (m_gpuOnly && i.data(ProcessModel::GpuMemRole).toDouble() <= 0 && i.data(ProcessModel::GpuRole).toDouble() <= 0)
         return false;
     if (!m_search.isEmpty()) {
         const QString q = m_search.trimmed();

@@ -1,16 +1,19 @@
 <!DOCTYPE RCC><RCC version="1.0">
 <qresource prefix="/iolite-monitor">
+  <file>qml/ArcGauge.qml</file>
   <file>qml/Button.qml</file>
-  <file>qml/Chip.qml</file>
+  <file>qml/Card.qml</file>
+  <file>qml/CardTitle.qml</file>
   <file>qml/Detail.qml</file>
   <file>qml/Format.js</file>
   <file>qml/FramedGraph.qml</file>
   <file>qml/Graph.qml</file>
+  <file>qml/IconBadge.qml</file>
   <file>qml/Main.qml</file>
   <file>qml/Meter.qml</file>
   <file>qml/PerformancePage.qml</file>
   <file>qml/ProcessesPage.qml</file>
+  <file>qml/Segmented.qml</file>
   <file>qml/StatGrid.qml</file>
-  <file>qml/Tile.qml</file>
 </qresource>
 </RCC>

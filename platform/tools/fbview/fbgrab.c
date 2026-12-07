@@ -252,7 +252,11 @@ static const struct wl_registry_listener reg_listener = { reg_global, reg_remove
 static void wl_drop(void)
 {
 	if (!wl.dpy) return;
-	if (wl.using_dma) dma_off("lost the compositor during a dmabuf copy");
+	/* a protocol error during a dmabuf copy: the compositor refused our
+	 * buffer, use shm from now on. A compositor that went away (restart)
+	 * says nothing about dmabuf. */
+	if (wl.using_dma && wl_display_get_error(wl.dpy) == EPROTO)
+		dma_off("protocol error during a dmabuf copy");
 	dma_free();
 	if (wl.dmabuf) zwp_linux_dmabuf_v1_destroy(wl.dmabuf);
 	if (wl.gbm) gbm_device_destroy(wl.gbm);

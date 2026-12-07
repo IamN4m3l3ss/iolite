@@ -66,28 +66,34 @@ Window {
 
         Rectangle {
             id: back
-            visible: win.inDetail
             anchors.verticalCenter: titles.verticalCenter
-            width: 44; height: 44; radius: 22
-            color: backArea.pressed ? Theme.m3surfaceContainerHigh : Theme.m3surfaceContainer
-            // arrow
-            Rectangle { x: 14; y: 21; width: 17; height: 2.5; radius: 1.25; color: Theme.m3onSurface }
-            Rectangle { x: 13; y: 16.5; width: 10; height: 2.5; radius: 1.25; rotation: -45; transformOrigin: Item.Left; color: Theme.m3onSurface }
-            Rectangle { x: 13; y: 23; width: 10; height: 2.5; radius: 1.25; rotation: 45; transformOrigin: Item.Left; color: Theme.m3onSurface }
+            width: 48; height: 48
+            radius: backArea.pressed ? 16 : 24
+            color: backArea.pressed ? Theme.m3surfaceContainerHighest : Theme.m3surfaceContainerHigh
+            opacity: win.inDetail ? 1 : 0
+            scale: win.inDetail ? 1 : 0.6
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: Theme.durationShort } }
+            Behavior on scale { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutBack; easing.overshoot: 2 } }
+            Behavior on radius { NumberAnimation { duration: 200; easing.type: Easing.OutBack; easing.overshoot: 2 } }
+            MaterialIcon { anchors.centerIn: parent; text: "arrow_back"; size: 24; color: Theme.m3onSurface }
             MouseArea { id: backArea; anchors.fill: parent; anchors.margins: -6; onClicked: perf.detail = "" }
         }
         Column {
             id: titles
-            x: win.inDetail ? back.width + Theme.gap * 1.5 : 4
+            x: win.inDetail ? back.width + 14 : 4
             width: parent.width - x
-            spacing: 2
+            spacing: 0
             Behavior on x { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
             Text {
+                width: parent.width
+                elide: Text.ElideRight
                 text: win.page === 1 ? "Processes" : (win.inDetail ? perf.detailTitle : "Performance")
                 color: Theme.m3onSurface
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontDisplay - 6
+                font.pixelSize: Theme.fontDisplay - 4
                 font.weight: Font.Bold
+                font.letterSpacing: -0.5
             }
             Text {
                 width: parent.width
@@ -98,32 +104,39 @@ Window {
                 color: Theme.m3onSurfaceVariant
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
+                font.features: { "tnum": 1 }
             }
         }
     }
 
-    // ---- pages ----
+    // ---- pages: they run under the floating nav bar ----
     Item {
         id: pages
         anchors.top: header.bottom
-        anchors.topMargin: Theme.gap
-        anchors.bottom: nav.top
+        anchors.topMargin: Theme.pad
+        anchors.bottom: parent.bottom
         width: parent.width
 
         Binding { target: System; property: "live"; value: perf.visible }
         PerformancePage {
             id: perf
-            anchors.fill: parent
+            width: parent.width
+            height: parent.height
+            x: win.page === 0 ? 0 : -32
             opacity: win.page === 0 ? 1 : 0
             visible: opacity > 0
-            Behavior on opacity { NumberAnimation { duration: Theme.duration } }
+            Behavior on opacity { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
+            Behavior on x { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
         }
         ProcessesPage {
             id: procs
-            anchors.fill: parent
+            width: parent.width
+            height: parent.height
+            x: win.page === 1 ? 0 : 32
             opacity: win.page === 1 ? 1 : 0
             visible: opacity > 0
-            Behavior on opacity { NumberAnimation { duration: Theme.duration } }
+            Behavior on opacity { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
+            Behavior on x { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
             onMessage: (text, error) => toast.show(text, error)
         }
     }
@@ -134,22 +147,35 @@ Window {
         property bool error
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: nav.top
-        anchors.bottomMargin: Theme.gap
-        width: Math.min(parent.width - Theme.pad * 2, toastText.implicitWidth + Theme.pad * 2)
-        height: toastText.height + Theme.pad
-        radius: Theme.radius
+        anchors.bottomMargin: 12
+        width: Math.min(parent.width - Theme.pad * 2, toastRow.implicitWidth + 36)
+        height: Math.max(48, toastText.height + 24)
+        radius: 24
         color: error ? Theme.m3errorContainer : Theme.m3surfaceContainerHighest
         opacity: 0
+        scale: opacity > 0 ? 1 : 0.9
         visible: opacity > 0
         Behavior on opacity { NumberAnimation { duration: Theme.duration } }
-        Text {
-            id: toastText
+        Behavior on scale { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutBack } }
+        Row {
+            id: toastRow
             anchors.centerIn: parent
-            width: Math.min(implicitWidth, win.width - Theme.pad * 4)
-            wrapMode: Text.WordWrap
-            color: toast.error ? Theme.m3error : Theme.m3onSurface
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontBody
+            spacing: 10
+            MaterialIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                text: toast.error ? "error" : "check_circle"
+                size: 20
+                color: toast.error ? Theme.m3error : Theme.m3secondary
+            }
+            Text {
+                id: toastText
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, win.width - Theme.pad * 2 - 66)
+                wrapMode: Text.WordWrap
+                color: toast.error ? Theme.m3error : Theme.m3onSurface
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+            }
         }
         Timer { id: toastTimer; interval: 2600; onTriggered: toast.opacity = 0 }
         function show(text, isError) {
@@ -160,92 +186,70 @@ Window {
         }
     }
 
-    // ---- bottom navigation (thumb reach) ----
+    // ---- floating navigation pill (thumb reach) ----
     Rectangle {
         id: nav
+        anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        width: parent.width
-        height: 72
-        color: Theme.m3surfaceContainerLow
+        anchors.bottomMargin: 14
+        width: navRow.width + 16
+        height: 64
+        radius: 32
+        color: Theme.m3surfaceContainerHigh
+        border.width: 1
+        border.color: Theme.alpha(Theme.m3outline, 0.6)
 
-        component NavItem: Item {
+        component NavItem: Rectangle {
             id: item
             property int index
             property string label
-            property bool selected: win.page === index
-            default property alias icon: iconBox.data
-            width: nav.width / 2
-            height: nav.height
-            Rectangle {
-                id: pill
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: 10
-                width: item.selected ? 64 : 40
-                height: 30
-                radius: height / 2
-                color: item.selected ? Theme.m3primaryContainer : "transparent"
-                Behavior on width { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
-                Behavior on color { ColorAnimation { duration: Theme.duration } }
-                Item {
-                    id: iconBox
-                    anchors.centerIn: parent
-                    width: 20
-                    height: 16
+            property string icon
+            property bool selected
+            signal picked
+            height: 48
+            width: selected ? itemRow.implicitWidth + 36 : 64
+            radius: tap.pressed ? 16 : 24
+            color: selected ? Theme.m3primary : tap.pressed ? Theme.m3surfaceContainerHighest : "transparent"
+            clip: true
+            Behavior on width { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
+            Behavior on color { ColorAnimation { duration: 180 } }
+            Behavior on radius { NumberAnimation { duration: 200; easing.type: Easing.OutBack; easing.overshoot: 2 } }
+            Row {
+                id: itemRow
+                anchors.centerIn: parent
+                spacing: 8
+                MaterialIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: item.icon
+                    size: 24
+                    color: item.selected ? Theme.m3onPrimary : Theme.m3onSurfaceVariant
+                }
+                Text {
+                    visible: item.selected
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: item.label
+                    color: Theme.m3onPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    font.weight: Font.DemiBold
                 }
             }
-            Text {
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.top: pill.bottom
-                anchors.topMargin: 4
-                text: item.label
-                color: item.selected ? Theme.m3onSurface : Theme.m3onSurfaceVariant
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall
-                font.weight: item.selected ? Font.DemiBold : Font.Normal
-            }
-            MouseArea {
-                anchors.fill: parent
-                onClicked: {
-                    if (win.page === item.index && item.index === 0) perf.detail = ""   // again: back to the list
-                    win.page = item.index
-                }
-            }
+            MouseArea { id: tap; anchors.fill: parent; onClicked: item.picked() }
         }
 
         Row {
+            id: navRow
+            anchors.centerIn: parent
+            spacing: 4
             NavItem {
-                index: 0
-                label: "Performance"
-                // bar chart
-                Repeater {
-                    model: [0.45, 1.0, 0.7]
-                    delegate: Rectangle {
-                        required property real modelData
-                        required property int index
-                        x: index * 7
-                        y: 16 - height
-                        width: 5
-                        height: 16 * modelData
-                        radius: 1.5
-                        color: win.page === 0 ? Theme.m3onPrimaryContainer : Theme.m3onSurfaceVariant
-                    }
-                }
+                index: 0; label: "Performance"; icon: "monitoring"
+                selected: win.page === 0
+                onPicked: { if (win.page === 0) perf.detail = ""; win.page = 0 }
             }
             NavItem {
-                index: 1
-                label: "Processes"
-                // list
-                Repeater {
-                    model: 3
-                    delegate: Item {
-                        required property int index
-                        y: index * 6
-                        width: 20
-                        height: 4
-                        Rectangle { width: 4; height: 4; radius: 2; color: win.page === 1 ? Theme.m3onPrimaryContainer : Theme.m3onSurfaceVariant }
-                        Rectangle { x: 7; width: 13; height: 4; radius: 2; color: win.page === 1 ? Theme.m3onPrimaryContainer : Theme.m3onSurfaceVariant }
-                    }
-                }
+                index: 1; label: "Processes"; icon: "view_list"
+                selected: win.page === 1
+                onPicked: win.page = 1
             }
         }
     }

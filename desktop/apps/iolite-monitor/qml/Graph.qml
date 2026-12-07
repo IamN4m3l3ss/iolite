@@ -9,5 +9,7 @@ HistoryGraph {
     implicitHeight: 84
     color: Theme.m3primary
     color2: Theme.m3secondary
-    gridColor: Theme.m3outlineVariant
+    gridColor: Theme.alpha(Theme.m3outline, 0.5)
+    gridLines: 0
+    lineWidth: 2.5
 }

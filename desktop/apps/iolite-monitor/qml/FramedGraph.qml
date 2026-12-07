@@ -1,8 +1,7 @@
 import QtQuick
 import Iolite.Theme
 
-// A Graph in a frame with Windows-style scale labels: the top value at the
-// top right, "60 seconds" and "0" under it.
+// A Graph on an inner tile, with the scale (top value, time span) inside it.
 Item {
     id: fg
     property alias values: graph.values
@@ -16,46 +15,27 @@ Item {
 
     implicitHeight: 200
     Rectangle {
-        id: frame
         anchors.fill: parent
-        anchors.bottomMargin: fg.labels ? 18 : 0
-        radius: Theme.radiusSmall
-        color: Theme.alpha(graph.color, 0.05)
-        border.width: 1
-        border.color: Theme.alpha(graph.color, 0.45)
-        Graph {
-            id: graph
-            anchors.fill: parent
-            anchors.margins: 1
-            implicitHeight: 0
-        }
-        Text {
-            visible: fg.labels && fg.topLabel !== ""
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: 6
-            text: fg.topLabel
-            color: Theme.m3onSurfaceVariant
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall - 1
-        }
+        radius: Theme.radiusInner
+        color: Theme.m3surfaceContainerHigh
     }
-    Text {
-        visible: fg.labels
-        anchors.left: parent.left
-        anchors.bottom: parent.bottom
-        text: graph.length + " seconds"
+
+    Graph {
+        id: graph
+        anchors.fill: parent
+        anchors.margins: 12
+        anchors.topMargin: fg.labels ? 26 : 12
+        anchors.bottomMargin: fg.labels ? 24 : 12
+        gridLines: 3
+        implicitHeight: 0
+    }
+    component ScaleLabel: Text {
         color: Theme.m3onSurfaceVariant
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSmall - 1
+        font.features: { "tnum": 1 }
     }
-    Text {
-        visible: fg.labels
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        text: "0"
-        color: Theme.m3onSurfaceVariant
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSmall - 1
-    }
+    ScaleLabel { visible: fg.labels && fg.topLabel !== ""; anchors.right: parent.right; anchors.rightMargin: 12; y: 7; text: fg.topLabel }
+    ScaleLabel { visible: fg.labels; x: 12; anchors.bottom: parent.bottom; anchors.bottomMargin: 6; text: graph.length + " s" }
+    ScaleLabel { visible: fg.labels; anchors.right: parent.right; anchors.rightMargin: 12; anchors.bottom: parent.bottom; anchors.bottomMargin: 6; text: "now" }
 }

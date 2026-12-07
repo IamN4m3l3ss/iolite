@@ -100,8 +100,6 @@ class ProcessFilter : public QSortFilterProxyModel
     Q_PROPERTY(bool descending READ descending WRITE setDescending NOTIFY changed)
     Q_PROPERTY(QString scope READ scope WRITE setScope NOTIFY changed)         // mine | others | kernel | all
     Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY changed)      // name, command or pid
-    Q_PROPERTY(bool activeOnly READ activeOnly WRITE setActiveOnly NOTIFY changed)
-    Q_PROPERTY(bool gpuOnly READ gpuOnly WRITE setGpuOnly NOTIFY changed)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 
 public:
@@ -115,10 +113,6 @@ public:
     void setDescending(bool d);
     QString search() const { return m_search; }
     void setSearch(const QString &s);
-    bool activeOnly() const { return m_activeOnly; }
-    void setActiveOnly(bool on);
-    bool gpuOnly() const { return m_gpuOnly; }
-    void setGpuOnly(bool on);
     int count() const { return rowCount(); }
 
 signals:
@@ -132,5 +126,5 @@ protected:
 private:
     void update();
     QString m_sortKey = "cpu", m_scope = "mine", m_search;
-    bool m_descending = true, m_activeOnly = false, m_gpuOnly = false;
+    bool m_descending = true;
 };
