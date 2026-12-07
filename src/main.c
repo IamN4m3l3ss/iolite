@@ -7,7 +7,9 @@
  *
  * Env: IOLITE_DEBUG_FPS=1 logs committed frames per second every 5 s.
  */
+#include <dirent.h>
 #include <getopt.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,6 +74,52 @@ static int on_signal(int sig, void *data)
 	return 0;
 }
 
+/*
+ * Pick the display device by driver, not by card number: the DECON driver
+ * (exynos9825-decon) when it has taken the panel over, otherwise the boot
+ * framebuffer (simpledrm). Card numbers move when the DECON driver evicts
+ * simpledrm, and panfrost has a card node too. WLR_DRM_DEVICES, if set,
+ * still wins.
+ */
+static void pick_drm_device(void)
+{
+	static const char *const preferred[] = { "exynos9825-decon", "simpledrm" };
+	char found[2][32] = { "", "" };
+
+	if (getenv("WLR_DRM_DEVICES"))
+		return;
+	DIR *dir = opendir("/sys/class/drm");
+	if (!dir)
+		return;
+	struct dirent *e;
+	while ((e = readdir(dir))) {
+		unsigned int n;
+		char tail;
+		if (sscanf(e->d_name, "card%u%c", &n, &tail) != 1)
+			continue;	/* card0-DSI-1 etc. are connectors */
+		char link[PATH_MAX], path[64];
+		snprintf(path, sizeof(path), "/sys/class/drm/card%u/device/driver", n);
+		ssize_t len = readlink(path, link, sizeof(link) - 1);
+		if (len <= 0)
+			continue;
+		link[len] = '\0';
+		const char *drv = strrchr(link, '/');
+		drv = drv ? drv + 1 : link;
+		for (size_t i = 0; i < 2; i++)
+			if (!strcmp(drv, preferred[i]) && !found[i][0])
+				snprintf(found[i], sizeof(found[i]), "/dev/dri/card%u", n);
+	}
+	closedir(dir);
+	for (size_t i = 0; i < 2; i++) {
+		if (found[i][0]) {
+			wlr_log(WLR_INFO, "display: %s (%s)", found[i], preferred[i]);
+			setenv("WLR_DRM_DEVICES", found[i], 1);
+			return;
+		}
+	}
+	wlr_log(WLR_INFO, "display: no known driver, letting wlroots choose");
+}
+
 int main(int argc, char **argv)
 {
 	struct iol_server server = {0};
@@ -103,6 +151,7 @@ int main(int argc, char **argv)
 		server.scale = 3.0f;
 	wlr_log_init(debug ? WLR_DEBUG : WLR_INFO, NULL);
 
+	pick_drm_device();
 	server.display = wl_display_create();
 	struct wl_event_loop *loop = wl_display_get_event_loop(server.display);
 	server.backend = wlr_backend_autocreate(loop, &server.session);
