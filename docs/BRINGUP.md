@@ -545,5 +545,10 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
 - Tested: device mode on the PC; forced host role for 4 s: xHCI (USB 3.1 root hub too),
   hubs found, back to device and the gadget rebinds itself. A real OTG device (stick,
   Ethernet adapter) and a PD charger still to try.
+- PD charger: 9 V 3 A contract (user test). A USB-C dock (ITE 048d:5212, DP alt mode pin C,
+  4 lanes, so USB 2.0 only) enumerated its hub, then everything behind it failed with -71
+  and reset every few seconds: the 9825 PHY driver stayed a device port in host mode.
+  Fixed with phy set_mode (vendor phy_exynos_usb_v3p1_config_host_mode: D+/D- pull-downs on,
+  no forced VBUS/B-valid, no VBUSVLDEXT pull-up, host tune tx_vref 0xc = 0xC06C0507).
 - Config: TYPEC=y, TYPEC_MAX77705=y, USB_UAS=m, EXFAT_FS=m, NTFS3_FS=m (USB Ethernet
   RTL8152/AX88179/CDC ether/NCM were modules already).

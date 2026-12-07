@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 21:27:23 +0100
+Subject: [PATCH 26/26] phy: exynos9825-usbdrd: host mode (D+/D- pull-downs,
+ VBUS sensing, host tune)
+
+dwc3 sets the PHY mode on each role change; the PHY stayed set up as a
+device port (no pull-downs, VBUS forced valid), so devices behind it
+failed with -EPROTO. Vendor phy_exynos_usb_v3p1_config_host_mode() and
+the d2s usb_hs_tune host column (tx_vref 0xc).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/phy/samsung/phy-exynos9825-usbdrd.c | 69 +++++++++++++++++++++
+ 1 file changed, 69 insertions(+)
+
+diff --git a/drivers/phy/samsung/phy-exynos9825-usbdrd.c b/drivers/phy/samsung/phy-exynos9825-usbdrd.c
+index daffff13c..254a0476b 100644
+--- a/drivers/phy/samsung/phy-exynos9825-usbdrd.c
++++ b/drivers/phy/samsung/phy-exynos9825-usbdrd.c
+@@ -92,6 +92,8 @@
+  */
+ #define EXYNOS9825_USBCON_HSP_TUNE		0x58
+ #define EXYNOS9825_HSP_TUNE_D2S			0xF06C0507
++/* host column: tx_vref=0xc, the rest as for the device */
++#define EXYNOS9825_HSP_TUNE_D2S_HOST		0xC06C0507
+ 
+ /* HSP_TEST */
+ #define HSP_TEST_SIDDQ				BIT(24)
+@@ -124,6 +126,7 @@ struct exynos9825_usbdrd_phy {
+ 	struct clk_bulk_data *clks;
+ 	int num_clks;
+ 	bool clocks_enabled;
++	bool host;		/* dwc3 is in host mode (phy_set_mode) */
+ 	struct delayed_work wire_work;
+ 	int wire_checks;
+ };
+@@ -254,6 +257,67 @@ static void exynos9825_usbdrd_phy_rewa_ready(struct exynos9825_usbdrd_phy *phy)
+ 		readl(regs + EXYNOS9825_USBCON_HSREWA_HSTK));
+ }
+ 
++/*
++ * Device: VBUS/B-valid forced (no VBUS sensing on this board), D+/D-
++ * pull-downs off, device tune. Host: the 15k D+/D- pull-downs a host
++ * port needs and no forced VBUS-valid / D+ pull-up, host tune; vendor
++ * phy_exynos_usb_v3p1_config_host_mode().
++ */
++static void exynos9825_usbdrd_phy_apply_mode(struct exynos9825_usbdrd_phy *phy_drd)
++{
++	void __iomem *regs = phy_drd->regs;
++	u32 utmi, hsp;
++
++	utmi = readl(regs + EXYNOS9825_USBCON_UTMI);
++	hsp = readl(regs + EXYNOS9825_USBCON_HSP);
++	if (phy_drd->host) {
++		utmi |= UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN;
++		utmi &= ~(UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID);
++		hsp &= ~(HSP_VBUSVLDEXTSEL | HSP_VBUSVLDEXT);
++	} else {
++		utmi &= ~(UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN);
++		utmi |= UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID;
++		hsp |= HSP_VBUSVLDEXTSEL | HSP_VBUSVLDEXT;
++	}
++	writel(utmi, regs + EXYNOS9825_USBCON_UTMI);
++	writel(hsp, regs + EXYNOS9825_USBCON_HSP);
++	writel(phy_drd->host ? EXYNOS9825_HSP_TUNE_D2S_HOST : EXYNOS9825_HSP_TUNE_D2S,
++	       regs + EXYNOS9825_USBCON_HSP_TUNE);
++}
++
++static int exynos9825_usbdrd_phy_set_mode(struct phy *phy, enum phy_mode mode,
++					  int submode)
++{
++	struct exynos9825_usbdrd_phy *phy_drd = phy_get_drvdata(phy);
++
++	switch (mode) {
++	case PHY_MODE_USB_HOST:
++	case PHY_MODE_USB_HOST_LS:
++	case PHY_MODE_USB_HOST_FS:
++	case PHY_MODE_USB_HOST_HS:
++	case PHY_MODE_USB_HOST_SS:
++		phy_drd->host = true;
++		break;
++	case PHY_MODE_USB_DEVICE:
++	case PHY_MODE_USB_DEVICE_LS:
++	case PHY_MODE_USB_DEVICE_FS:
++	case PHY_MODE_USB_DEVICE_HS:
++	case PHY_MODE_USB_DEVICE_SS:
++	case PHY_MODE_USB_OTG:
++		phy_drd->host = false;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	/* registers only with the clocks on; init applies it otherwise */
++	if (phy_drd->clocks_enabled)
++		exynos9825_usbdrd_phy_apply_mode(phy_drd);
++	dev_dbg(phy_drd->dev, "mode %s\n", phy_drd->host ? "host" : "device");
++
++	return 0;
++}
++
+ static int exynos9825_usbdrd_phy_init(struct phy *phy)
+ {
+ 	struct exynos9825_usbdrd_phy *phy_drd = phy_get_drvdata(phy);
+@@ -366,6 +430,10 @@ static int exynos9825_usbdrd_phy_init(struct phy *phy)
+ 	/* HS ReWA configuration (vendor does this at the end of enable) */
+ 	exynos9825_usbdrd_phy_rewa_ready(phy_drd);
+ 
++	/* the init above set up a device port */
++	if (phy_drd->host)
++		exynos9825_usbdrd_phy_apply_mode(phy_drd);
++
+ 	hsp_test = readl(regs + EXYNOS9825_USBCON_HSP_TEST);
+ 
+ 	dev_dbg(phy_drd->dev,
+@@ -427,6 +495,7 @@ static const struct phy_ops exynos9825_usbdrd_phy_ops = {
+ 	.exit		= exynos9825_usbdrd_phy_exit,
+ 	.power_on	= exynos9825_usbdrd_phy_power_on,
+ 	.power_off	= exynos9825_usbdrd_phy_power_off,
++	.set_mode	= exynos9825_usbdrd_phy_set_mode,
+ 	.owner		= THIS_MODULE,
+ };
+ 

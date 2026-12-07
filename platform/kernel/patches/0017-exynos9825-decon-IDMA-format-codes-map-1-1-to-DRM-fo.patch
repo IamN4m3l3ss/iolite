@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Mon, 7 Dec 2026 16:32:01 +0100
-Subject: [PATCH 17/25] exynos9825-decon: IDMA format codes map 1:1 to DRM
+Subject: [PATCH 17/26] exynos9825-decon: IDMA format codes map 1:1 to DRM
  fourccs (checked on the phone)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
