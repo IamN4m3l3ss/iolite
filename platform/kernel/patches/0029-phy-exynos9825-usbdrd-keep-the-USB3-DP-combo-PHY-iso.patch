@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 22:06:34 +0100
+Subject: [PATCH 29/29] phy: exynos9825-usbdrd: keep the USB3/DP combo PHY
+ isolated
+
+USB 2 only: a powered, untrained SuperSpeed PHY made USB 3 devices
+retry SuperSpeed on every USB 2 reset (connect change, -EAGAIN).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/phy/samsung/phy-exynos9825-usbdrd.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/phy/samsung/phy-exynos9825-usbdrd.c b/drivers/phy/samsung/phy-exynos9825-usbdrd.c
+index bd87bca56..dc4d11bee 100644
+--- a/drivers/phy/samsung/phy-exynos9825-usbdrd.c
++++ b/drivers/phy/samsung/phy-exynos9825-usbdrd.c
+@@ -179,8 +179,14 @@ static int exynos9825_usbdrd_phy_pmu_isolate(struct exynos9825_usbdrd_phy *phy,
+ 				 EXYNOS9825_PMU_PHY_ENABLE, val);
+ 	if (ret)
+ 		return ret;
++	/*
++	 * USB2 only: keep the USB3/DP combo PHY isolated (vendor: only its
++	 * PIPE3 instance de-isolates pmu_offset_dp). Powered but never
++	 * trained, it showed SuperSpeed receiver termination, so USB 3
++	 * devices retried SuperSpeed on every USB 2 reset and dropped off.
++	 */
+ 	ret = regmap_update_bits(phy->pmu, EXYNOS9825_PMU_USBDRD_PHY_CTRL,
+-				 EXYNOS9825_PMU_PHY_ENABLE, val);
++				 EXYNOS9825_PMU_PHY_ENABLE, 0);
+ 	if (ret) {
+ 		int rollback_ret;
+ 
