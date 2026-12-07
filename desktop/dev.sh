@@ -29,6 +29,9 @@ tar -cf - desktop/meson.build desktop/protocol desktop/compositor desktop/shell 
 	test -e $B/apps/iolite-monitor/iolite-monitor && install -m755 $B/apps/iolite-monitor/iolite-monitor /usr/local/bin/iolite-monitor
 	install -Dm644 desktop/apps/iolite-monitor/iolite-monitor.desktop /usr/local/share/applications/iolite-monitor.desktop
 	install -Dm644 desktop/apps/iolite-monitor/iolite-monitor.svg /usr/local/share/icons/hicolor/scalable/apps/iolite-monitor.svg
+	# Quickshell configs (power menu)
+	rm -rf /usr/local/share/iolite/shell/power && install -Dm644 desktop/shell/power/shell.qml /usr/local/share/iolite/shell/power/shell.qml
+	install -m755 desktop/shell/power/iolite-power /usr/local/bin/iolite-power
 	# shared QML modules (Iolite.Theme) for the apps and the shell
 	rm -rf /usr/local/share/iolite/qml/Iolite && mkdir -p /usr/local/share/iolite/qml && cp -r desktop/theme/Iolite /usr/local/share/iolite/qml/
 	install -m644 desktop/compositor/dist/iolite-wm.service /etc/systemd/system/iolite-wm.service

@@ -40,3 +40,4 @@ wayland-protocols
 which
 wlroots0.20
 zram-generator
+ttf-material-symbols-variable

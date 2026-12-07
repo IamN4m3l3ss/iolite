@@ -1,0 +1,22 @@
+#!/bin/sh
+# iolite-reboot [normal|options|recovery|off]
+#   normal    restart into iolite
+#   options   restart into the iolite boot menu (snapshots, rollback, PC root,
+#             rescue shell): leaves a one-shot /var/lib/iolite/boot-request
+#             that the initramfs reads and deletes
+#   recovery  restart into the flasher (RECOVERY slot): the kernel's reboot-mode
+#             sets PMU INFORM3 for S-Boot, one shot. Never `adb reboot recovery`:
+#             that writes the misc partition, which mainline can't clear.
+#   off       power off
+# Works from the active session as the user (logind allows reboot and the
+# reboot parameter there); /var/lib/iolite is writable by wheel.
+set -e
+case "${1:-normal}" in
+normal) exec systemctl reboot ;;
+options)
+	printf 'menu\n' > /var/lib/iolite/boot-request
+	exec systemctl reboot ;;
+recovery) exec systemctl reboot --reboot-argument=recovery ;;
+off) exec systemctl poweroff ;;
+*) echo "usage: iolite-reboot [normal|options|recovery|off]" >&2; exit 2 ;;
+esac

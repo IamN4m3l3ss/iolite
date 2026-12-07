@@ -221,6 +221,20 @@ boot_request() {
 	return 0
 }
 
+# ---- requests from the running system: `iolite-reboot options` leaves a
+# one-shot /var/lib/iolite/boot-request ("menu") in the root subvolume (@),
+# where the user's session can write it.
+file_request() {
+	[ -n "$UD_OK" ] && ud_mount || return 1
+	f=/mnt/ud/@/var/lib/iolite/boot-request
+	[ "$UD_FS" = btrfs ] || f=/mnt/ud/var/lib/iolite/boot-request
+	r=$(head -c 16 "$f" 2>/dev/null)
+	rm -f "$f"
+	ud_umount
+	case "$r" in menu) REQ=menu; return 0 ;; esac
+	return 1
+}
+
 # ---- snapshots (btrfs layout: @ root, @home, @snapshots/<name> read-only) ---
 # <name> = YYYYMMDD-HHMMSS-reason, newest first
 snap_list() { ls -1 /mnt/ud/@snapshots 2>/dev/null | grep -E '^[0-9]{8}-[0-9]{6}-' | sort -r | head -n 14; }
@@ -358,7 +372,7 @@ try_arch() {
 # iolite.menu on the command line; iolite.root=nbd forces the PC root.
 REQ=
 ufs_scan
-boot_request
+boot_request || file_request
 iolite-menu keyheld && REQ=menu
 grep -q 'iolite.menu' /proc/cmdline && REQ=menu
 grep -q 'iolite.root=nbd' /proc/cmdline && REQ=nbd

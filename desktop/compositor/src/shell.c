@@ -55,7 +55,13 @@ struct iol_shell {
 	uint32_t start_ms;
 	struct { double y; uint32_t ms; } samples[NSAMPLES];	/* for the release speed */
 	int nsamples;
+
+	struct wl_event_source *power_hold;	/* fires when the power key is held */
+	bool power_down;
 };
+
+#define POWER_HOLD_MS	450
+#define POWER_MENU	"iolite-power"
 
 /* Resistance: follows 1:1 at first, then flattens out toward max. */
 static double rubber(double d, double max)
@@ -153,6 +159,14 @@ static void add_sample(struct iol_shell *sh, double y, uint32_t ms)
 	sh->nsamples++;
 }
 
+static int power_held(void *data)
+{
+	struct iol_shell *sh = data;
+	if (sh->power_down)
+		spawn("exec " POWER_MENU);
+	return 0;
+}
+
 /* ---- hooks ---- */
 
 void shell_init(struct iol_server *server)
@@ -161,6 +175,8 @@ void shell_init(struct iol_server *server)
 	sh->server = server;
 	sh->gesture_id = -1;
 	server->shell = sh;
+	sh->power_hold = wl_event_loop_add_timer(wl_display_get_event_loop(server->display),
+						 power_held, sh);
 
 	sh->background = wlr_scene_rect_create(server->layers[IOL_LAYER_SHELL_BACK], 0, 0, c_background);
 	sh->pill = wlr_scene_rect_create(server->layers[IOL_LAYER_SHELL_FRONT], BAR_W, BAR_H, c_violet);
@@ -186,6 +202,7 @@ int shell_reserved_bottom(struct iol_server *server)
 
 void shell_destroy(struct iol_server *server)
 {
+	wl_event_source_remove(server->shell->power_hold);
 	free(server->shell);
 	server->shell = NULL;
 }
@@ -223,7 +240,18 @@ void shell_activate_view(struct iol_server *server, struct iol_view *view)
 bool shell_key(struct iol_server *server, uint32_t keycode, xkb_keysym_t sym,
 	       bool pressed, uint32_t time_msec)
 {
-	/* KEY_POWER, KEY_VOLUMEUP, KEY_VOLUMEDOWN: all go to the app for now. */
+	struct iol_shell *sh = server->shell;
+
+	/* Power: hold for the power menu. A short press does nothing yet (later:
+	 * screen off). Apps never see it. Volume keys still go to the app. */
+	if (keycode == KEY_POWER) {
+		if (pressed && !sh->power_down)
+			wl_event_source_timer_update(sh->power_hold, POWER_HOLD_MS);
+		else if (!pressed)
+			wl_event_source_timer_update(sh->power_hold, 0);
+		sh->power_down = pressed;
+		return true;
+	}
 	return false;
 }
 
