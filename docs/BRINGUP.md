@@ -443,3 +443,30 @@ would keep every app out of it (tried first; the user chose 130).
 Safe display checked 2026-12-07: "Start iolite (safe display)" boots to the
 desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
 "display: safe display, staying on simpledrm").
+
+## Drivers batch 1 + slim kernel (2026-12-07): BUILT, NOT YET FLASHED
+
+- cpufreq: cpufreq-dt on ACPM DVFS clocks (clk-acpm caches the rate; FREQ_GET is
+  unsupported). Live test via /sys/kernel/debug/acpm-dvfs before: loop time scales exactly
+  with the requested rate on all 3 clusters (CL1 845 -> 2400 MHz: 4740 -> 1668 ms).
+  S-Boot leaves CL0 1053 / CL1 1222 / CL2 1378 MHz; those are the assigned boot rates.
+  OPPs: 9820 ECT levels, stock 9825 caps 1950 / 2400 / 2080 (CL2 boost to 2912 left out).
+  Stock: CL1 >= 2314 MHz wants MIF 2093 (already the boot level under mainline).
+- Thermal: acpm-tmu (ACPM channel 9, polling, no TMU MMIO), zones cpucl0-2, g3d, isp;
+  step_wise, CPU throttling from 80/83 C, M4 floor at 96 C, critical 110 C.
+- MAX77705 MFD + charger (9820 port's fixed driver: no AICL walk-down, OTG regulator,
+  WCIN) + fuel gauge (max17042, rsns 5 mOhm) on the i2c-gpio bus next to the MUIC.
+  simple-battery: 4300 mAh, 4.35 V, 2.1 A cap (stock max 3.15 A). IRQ gpa1-6.
+- zram: CONFIG_ZRAM + zram-generator, default zram-size = ram, `iolite-zram SIZE|off|default`.
+- Kernel trimmed: the config was arm64 defconfig (52 SoC platforms built in). Only
+  ARCH_EXYNOS now, plus no ACPI/Xen/KVM/NUMA/hibernation/NFS/MTD/ATA/F2FS/PCIe-Ethernet.
+  Image 48.5 -> 26.8 MB, BOOT 56.5 -> 34.7 of 57.7 MB. Removed-symbol lists were checked
+  for anything Exynos/Samsung/UFS/USB/btrfs/net-we-use (none).
+- Modules are shipped now: build.sh builds them into build/out/modules, dev/install-modules.sh
+  puts them in /lib/modules on the phone (depmod, keeps running + new, drops older iolite
+  ones). 814 modules / 41 MB. Install BEFORE flashing a new kernel (release = git hash).
+- BOOT partition size is fixed by the GPT/PIT: never resize it (outside the flashable set).
+  Spare 3.5 MB if ever needed: the boot.img ramdisk field duplicates the initramfs that
+  uniLoader already carries.
+- Backups: private/backups/boot-before-drivers1.img (the BOOT that ran until now),
+  private/backups/boot-drivers1-untrimmed.img (drivers, defconfig-size kernel).

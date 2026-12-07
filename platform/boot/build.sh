@@ -23,7 +23,10 @@ if [[ "${SKIP_KERNEL:-0}" != 1 ]]; then
 		"${K[@]}" olddefconfig
 		cp "$P/kernel/config/d2s.config" "$KOUT/.config.repo"
 	fi
-	"${K[@]}" -j"$JOBS" Image dtbs
+	"${K[@]}" -j"$JOBS" Image dtbs modules
+	# optional drivers live on the rootfs, not in BOOT: dev/install-modules.sh
+	rm -rf "$OUT/modules"
+	"${K[@]}" INSTALL_MOD_PATH="$OUT/modules" INSTALL_MOD_STRIP=1 modules_install
 fi
 IMAGE=$KOUT/arch/arm64/boot/Image
 DTB=$KOUT/arch/arm64/boot/dts/exynos/exynos9825-d2s.dtb

@@ -1,0 +1,36 @@
+#!/bin/sh
+# iolite-zram               show the zram swap and its setting
+# iolite-zram SIZE          set the size and apply it now: ram, "ram / 2",
+#                           "min(ram, 8192)" (MiB), 4096, ... (zram-generator syntax)
+# iolite-zram off           no zram swap
+# iolite-zram default       back to /etc/systemd/zram-generator.conf (= ram)
+set -e
+DROPIN=/etc/systemd/zram-generator.conf.d/50-iolite.conf
+
+show() {
+	if [ -e /sys/block/zram0 ] && swapon --show=NAME --noheadings | grep -q zram0; then
+		zramctl --output NAME,ALGORITHM,DISKSIZE,DATA,COMPR,TOTAL /dev/zram0
+	else
+		echo "zram swap: off"
+	fi
+	if [ -f "$DROPIN" ]; then
+		echo "setting: $(sed -n 's/^zram-size *= *//p' "$DROPIN") (from $DROPIN)"
+	else
+		echo "setting: default ($(sed -n 's/^zram-size *= *//p' /etc/systemd/zram-generator.conf))"
+	fi
+}
+
+[ $# -eq 0 ] && { show; exit 0; }
+[ "$(id -u)" = 0 ] || { echo "needs root: sudo iolite-zram $*" >&2; exit 1; }
+
+case "$1" in
+default) rm -f "$DROPIN" ;;
+off) mkdir -p "${DROPIN%/*}"; printf '# iolite-zram off\n[zram0]\nzram-size = 0\n' > "$DROPIN" ;;
+*) mkdir -p "${DROPIN%/*}"; printf '# iolite-zram %s\n[zram0]\nzram-size = %s\n' "$*" "$*" > "$DROPIN" ;;
+esac
+
+# re-create the device: swapoff moves its pages back to RAM first
+systemctl daemon-reload
+systemctl stop systemd-zram-setup@zram0.service 2>/dev/null || true
+systemctl start systemd-zram-setup@zram0.service 2>/dev/null || true
+show
