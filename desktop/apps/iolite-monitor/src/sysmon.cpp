@@ -292,6 +292,10 @@ void SysSampler::sampleGpu(double dt)
 {
     if (m_gpuDev.isEmpty())
         return;
+    // clock: panfrost devfreq (ACPM G3D DVFS)
+    bool freqOk = false;
+    const double hz = readNumber(m_gpuDev + "/devfreq/" + m_gpuDev.section('/', -1) + "/cur_freq", &freqOk);
+    m_gpuFreq = freqOk ? hz / 1e6 : -1;
     const bool profiling = readLine(m_gpuDev + "/profiling") == "1";
     QHash<QString, unsigned long long> engineNs;
     QHash<QString, double> memByClient;

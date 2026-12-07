@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Sun, 6 Dec 2026 23:50:52 +0100
-Subject: [PATCH 13/23] drm/simpledrm: write-combined dumb buffers (stale cache
+Subject: [PATCH 13/24] drm/simpledrm: write-combined dumb buffers (stale cache
  lines with GPU rendering)
 
 With Mesa renderonly (kmsro) the GPU renders into simpledrm's dumb buffers,

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Mon, 7 Dec 2026 19:45:32 +0100
-Subject: [PATCH 22/23] d2s: cpufreq and thermal through ACPM, MAX77705 charger
+Subject: [PATCH 22/24] d2s: cpufreq and thermal through ACPM, MAX77705 charger
  and fuel gauge
 
 - clk-acpm: register the Exynos9820 DVFS clocks (acpm match data names the

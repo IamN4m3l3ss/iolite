@@ -1,0 +1,246 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Mon, 7 Dec 2026 20:59:03 +0100
+Subject: [PATCH 24/24] exynos9825: GPU DVFS through ACPM (Mali-G76 156-702
+ MHz)
+
+- exynos9820-g3d: samsung,gpu-clock-pll routes the core clock from PLL_G3D
+  (mout_cmu_g3d_bus_user -> mout_clk_g3d_busd), the clock ACPM's G3D DVFS
+  domain retunes together with the G3D rail, as the vendor kernel runs
+- dts: panfrost on the ACPM G3D clock with the vendor 9-step table, devfreq
+  cooling from the g3d zone at 85 C
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../boot/dts/exynos/exynos9825-thermal.dtsi   | 12 ++++
+ arch/arm64/boot/dts/exynos/exynos9825.dtsi    | 65 ++++++++++++++++---
+ drivers/soc/samsung/exynos9820-g3d.c          | 51 +++++++++++----
+ 3 files changed, 107 insertions(+), 21 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-thermal.dtsi b/arch/arm64/boot/dts/exynos/exynos9825-thermal.dtsi
+index 23c588276..d792132b8 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-thermal.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos9825-thermal.dtsi
+@@ -117,6 +117,11 @@ g3d-thermal {
+ 			thermal-sensors = <&tmu_top EXYNOS9820_TMU_TOP_G3D>;
+ 
+ 			trips {
++				g3d_alert: g3d-alert {
++					temperature = <85000>;
++					hysteresis = <3000>;
++					type = "passive";
++				};
+ 				g3d_hot: g3d-hot {
+ 					temperature = <100000>;
+ 					hysteresis = <5000>;
+@@ -128,6 +133,13 @@ g3d_critical: g3d-critical {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&g3d_alert>;
++					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		isp-thermal {
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825.dtsi b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+index 75a7e3d13..88571c8ed 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+@@ -452,6 +452,52 @@ opp-2080000000 {
+ 		};
+ 	};
+ 
++	/*
++	 * Mali-G76 MP12: the vendor G3D DVFS table (exynos9820-mali_common.dtsi,
++	 * same on 9825). ACPM sets PLL_G3D and the G3D rail together, so no
++	 * opp-microvolt; it rejects rates outside its table. 702 MHz wants MIF
++	 * at 2093 MHz, which is where the bootloader leaves it.
++	 */
++	gpu_opp_table: opp-table-gpu {
++		compatible = "operating-points-v2";
++
++		opp-156000000 {
++			opp-hz = /bits/ 64 <156000000>;
++		};
++
++		opp-200000000 {
++			opp-hz = /bits/ 64 <200000000>;
++		};
++
++		opp-260000000 {
++			opp-hz = /bits/ 64 <260000000>;
++		};
++
++		opp-325000000 {
++			opp-hz = /bits/ 64 <325000000>;
++		};
++
++		opp-377000000 {
++			opp-hz = /bits/ 64 <377000000>;
++		};
++
++		opp-433000000 {
++			opp-hz = /bits/ 64 <433000000>;
++		};
++
++		opp-572000000 {
++			opp-hz = /bits/ 64 <572000000>;
++		};
++
++		opp-650000000 {
++			opp-hz = /bits/ 64 <650000000>;
++		};
++
++		opp-702000000 {
++			opp-hz = /bits/ 64 <702000000>;
++		};
++	};
++
+ 	oscclk: clock-osc {
+ 		compatible = "fixed-clock";
+ 		#clock-cells = <0>;
+@@ -884,6 +930,8 @@ pd_embedded_g3d: power-domain@18400000 {
+ 			#power-domain-cells = <0>;
+ 			label = "EMBEDDED_G3D";
+ 			samsung,pmu-syscon = <&pmu_system_controller>;
++			/* GPU core clock from PLL_G3D: ACPM DVFS (see &gpu) */
++			samsung,gpu-clock-pll;
+ 		};
+ 
+ 		pinctrl_cmgp: pinctrl@15c30000 {
+@@ -924,17 +972,14 @@ gpu: gpu@18500000 {
+ 				     <GIC_SPI 289 IRQ_TYPE_LEVEL_HIGH>;
+ 			interrupt-names = "job", "mmu", "gpu";
+ 			/*
+-			 * GPU core clock: PLL_SHARED2 (800 MHz) -> G3D switch
+-			 * divider; the pd-embedded_g3d driver routes and gates it.
+-			 * Nothing manages the G3D supply yet, and at 800 MHz on
+-			 * the bootloader's voltage every job returns garbage
+-			 * (random faults, INSTR_INVALID_ENC). 400 MHz is below
+-			 * the stock 433 MHz DVFS step and runs clean. PLL_G3D
+-			 * DVFS + the S2MPS19 G3D buck come later.
++			 * GPU core clock: PLL_G3D, routed by pd_embedded_g3d
++			 * (samsung,gpu-clock-pll). Rate and G3D rail through ACPM
++			 * DVFS, as the vendor kbase does (cal_dfs_set_rate). The
++			 * bootloader leaves PLL_G3D at 156 MHz.
+ 			 */
+-			clocks = <&cmu_top CLK_DOUT_CMU_G3D_SWITCH>;
+-			assigned-clocks = <&cmu_top CLK_DOUT_CMU_G3D_SWITCH>;
+-			assigned-clock-rates = <400000000>;
++			clocks = <&acpm_ipc EXYNOS9820_CLK_ACPM_DVFS_GPU>;
++			operating-points-v2 = <&gpu_opp_table>;
++			#cooling-cells = <2>;
+ 			power-domains = <&pd_embedded_g3d>;
+ 		};
+ 
+diff --git a/drivers/soc/samsung/exynos9820-g3d.c b/drivers/soc/samsung/exynos9820-g3d.c
+index 49d5894c4..6c97867f0 100644
+--- a/drivers/soc/samsung/exynos9820-g3d.c
++++ b/drivers/soc/samsung/exynos9820-g3d.c
+@@ -7,13 +7,21 @@
+  * in the same domain, so its muxes, dividers and gates are programmed here
+  * after the PMU sequence brings the domain up.
+  *
+- * The GPU core clock is routed from the always-running CMU_TOP G3D switch
+- * clock (PLL_SHARED2).  PLL_G3D is enabled as required by the vendor power-on
+- * sequence, but is not selected for the core clock path:
++ * GPU core clock, two routes:
+  *
+- *   PLL_SHARED2 -> gout_cmu_g3d_switch -> dout_cmu_g3d_switch
+- *     -> mout_cmu_g3d_switch_user -> mout_clk_g3d_busd
+- *     -> dout_clk_g3d_busd -> mout_cmu_embedded_g3d_user -> GPU leaf gate
++ *  - "samsung,gpu-clock-pll" (DVFS): PLL_G3D, whose rate and the G3D rail
++ *    ACPM sets together (ACPM DVFS domain G3D), as the vendor kernel runs:
++ *
++ *      PLL_G3D -> mout_cmu_g3d_bus_user -> mout_clk_g3d_busd
++ *        -> dout_clk_g3d_busd -> mout_cmu_embedded_g3d_user -> GPU leaf gate
++ *
++ *  - otherwise the always-running CMU_TOP G3D switch clock (PLL_SHARED2,
++ *    a fixed rate on the bootloader's G3D voltage):
++ *
++ *      PLL_SHARED2 -> gout_cmu_g3d_switch -> dout_cmu_g3d_switch
++ *        -> mout_cmu_g3d_switch_user -> mout_clk_g3d_busd -> ...
++ *
++ * PLL_G3D is enabled either way, as the vendor power-on sequence does.
+  *
+  * PMU and CMU register sequences are taken from the Samsung SM-N975F
+  * (exynos9825) OSS pmucal/cmucal tables, which are identical to exynos9820.
+@@ -113,6 +121,7 @@ struct exynos9820_g3d_pd {
+ 	struct device *dev;
+ 	struct regmap *pmu;
+ 	void __iomem *cmu;
++	bool pll_path;		/* core clock from PLL_G3D (ACPM DVFS) */
+ };
+ 
+ static void exynos9820_g3d_cmu_gates(struct exynos9820_g3d_pd *pd, bool on)
+@@ -224,9 +233,24 @@ static int exynos9820_g3d_cmu_setup(struct exynos9820_g3d_pd *pd)
+ 		return dev_err_probe(pd->dev, ret,
+ 				     "G3D switch mux timed out\n");
+ 
+-	/* mout_clk_g3d_busd: MUX_CLKCMU_G3D_SWITCH_USER */
++	if (pd->pll_path) {
++		/* mout_cmu_g3d_bus_user: PLL_G3D */
++		val = readl_relaxed(pd->cmu + CMU_MUX_G3D_BUS_USER);
++		val |= MUX_SEL;
++		writel_relaxed(val, pd->cmu + CMU_MUX_G3D_BUS_USER);
++		ret = readl_relaxed_poll_timeout(pd->cmu + CMU_MUX_G3D_BUS_USER,
++						 val, !(val & MUX_USER_BUSY), 10, 10000);
++		if (ret)
++			return dev_err_probe(pd->dev, ret,
++					     "G3D bus user mux timed out\n");
++	}
++
++	/* mout_clk_g3d_busd: MUX_CLKCMU_G3D_BUS_USER (PLL) or _SWITCH_USER */
+ 	val = readl_relaxed(pd->cmu + CMU_MUX_CLK_G3D_BUSD);
+-	val |= MUX_BUSD_SEL;
++	if (pd->pll_path)
++		val &= ~MUX_BUSD_SEL;
++	else
++		val |= MUX_BUSD_SEL;
+ 	writel_relaxed(val, pd->cmu + CMU_MUX_CLK_G3D_BUSD);
+ 	ret = readl_relaxed_poll_timeout(pd->cmu + CMU_MUX_CLK_G3D_BUSD,
+ 					 val, !(val & BUSY), 10, 10000);
+@@ -238,8 +262,7 @@ static int exynos9820_g3d_cmu_setup(struct exynos9820_g3d_pd *pd)
+ 	 * The G3D dividers (CLK_CON_DIV_DIV_CLK_G3D_BUSD/BUSP) are left at
+ 	 * their bootloader defaults: the vendor cmucal only SAVE_RESTOREs
+ 	 * them and marks DIV_CLK_G3D_BUSD as EMPTY_CAL_ID (fixed ratio), so
+-	 * reprogramming them here could alter the GPU clock rate.  The
+-	 * mout_cmu_g3d_bus_user mux also stays on OSCCLK (PLL_G3D unused).
++	 * reprogramming them here could alter the GPU clock rate.
+ 	 */
+ 
+ 	/* mout_cmu_embedded_g3d_user: DIV_CLK_G3D_BUSD, enables GPU core clock */
+@@ -329,7 +352,8 @@ static int exynos9820_g3d_pd_power_on(struct generic_pm_domain *genpd)
+ 		goto rollback;
+ 	exynos9820_g3d_dump(pd);
+ 
+-	pr_info("exynos9820-g3d: pd-embedded_g3d powered on, GPU clock routed via G3D_SWITCH\n");
++	pr_info("exynos9820-g3d: pd-embedded_g3d powered on, GPU clock routed via %s\n",
++		pd->pll_path ? "PLL_G3D" : "G3D_SWITCH");
+ 
+ 	return 0;
+ 
+@@ -391,6 +415,7 @@ static int exynos9820_g3d_pd_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 
+ 	pd->dev = dev;
++	pd->pll_path = of_property_read_bool(dev->of_node, "samsung,gpu-clock-pll");
+ 	pd->pmu = syscon_regmap_lookup_by_phandle(dev->of_node,
+ 						  "samsung,pmu-syscon");
+ 	if (IS_ERR(pd->pmu))
+@@ -410,6 +435,10 @@ static int exynos9820_g3d_pd_probe(struct platform_device *pdev)
+ 	 * is only enabled after the first boot is proven.  Because always-on
+ 	 * domains are considered powered on at init, run the PMU power-on
+ 	 * sequence and CMU_G3D clock setup explicitly here.
++	 *
++	 * With samsung,gpu-clock-pll, ACPM G3D rate changes need the domain
++	 * up (the vendor refuses them while it is off): before allowing power
++	 * off, keep panfrost devfreq from setting rates while suspended.
+ 	 */
+ 	pd->genpd.flags |= GENPD_FLAG_ALWAYS_ON;
+ 

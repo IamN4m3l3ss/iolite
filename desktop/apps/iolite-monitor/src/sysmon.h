@@ -43,6 +43,7 @@ struct SysState
     double m_gpuMem = 0, m_gpuBusy = -1;
     int m_gpuClients = 0;
     QString m_gpuBusyNote;
+    double m_gpuFreq = -1;          // MHz (devfreq), -1 = unknown
     QVector<double> m_gpuHist, m_gpuMemHist;
     QHash<QString, unsigned long long> m_gpuEngineNs;   // client id -> engine ns at last sample
     QStringList m_drmFdinfo;        // fdinfo files of DRM fds we can read
@@ -107,6 +108,7 @@ class SystemMonitor : public QObject, private SysState
     Q_PROPERTY(int gpuClients READ gpuClients NOTIFY updated)
     Q_PROPERTY(double gpuBusy READ gpuBusy NOTIFY updated)            // 0..1, -1 = unknown
     Q_PROPERTY(QString gpuBusyNote READ gpuBusyNote NOTIFY updated)
+    Q_PROPERTY(double gpuFreq READ gpuFreq NOTIFY updated)            // MHz, -1 = unknown
     Q_PROPERTY(QList<qreal> gpuHistory READ gpuHistory NOTIFY updated)
     Q_PROPERTY(QList<qreal> gpuMemHistory READ gpuMemHistory NOTIFY updated)
     // I/O (bytes per second)
@@ -161,6 +163,7 @@ public:
     int gpuClients() const { return m_gpuClients; }
     double gpuBusy() const { return m_gpuBusy; }
     QString gpuBusyNote() const { return m_gpuBusyNote; }
+    double gpuFreq() const { return m_gpuFreq; }
     QList<qreal> gpuHistory() const { return m_gpuHist; }
     QList<qreal> gpuMemHistory() const { return m_gpuMemHist; }
     QString netInterface() const { return m_netIf; }

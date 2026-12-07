@@ -117,7 +117,7 @@ Item {
                     accent: Theme.m3tertiary
                     value: System.gpuBusy >= 0 ? System.gpuBusy : 0
                     big: System.gpuBusy >= 0 ? F.percent(System.gpuBusy) : "–"
-                    small: F.bytes(System.gpuMemory)
+                    small: System.gpuFreq > 0 ? Math.round(System.gpuFreq) + " MHz" : F.bytes(System.gpuMemory)
                     onClicked: perf.detail = "gpu"
                 }
                 GaugeCard {
@@ -442,7 +442,7 @@ Item {
                 ["Utilisation", System.gpuBusy >= 0 ? F.percent(System.gpuBusy) : "–"],
                 ["Graphics memory", F.bytes(System.gpuMemory)],
                 ["Apps using it", String(System.gpuClients)],
-                ["Clock speed", "–"],
+                ["Clock speed", System.gpuFreq > 0 ? Math.round(System.gpuFreq) + " MHz" : "–"],
             ]
             Section { visible: System.gpuBusy >= 0; text: "Graphics memory" }
             FramedGraph {

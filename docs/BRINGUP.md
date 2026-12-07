@@ -512,3 +512,21 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
   memory, sparkline cards), detail views as hero card + stat tiles, process list as one
   rounded group with letter avatars and load bars; scopes My apps / Other users / Kernel /
   All (the Active and Using GPU filters are gone: the sort columns cover them).
+
+## GPU DVFS (2026-12-07): FLASHED, works
+
+- ACPM DVFS domain 10 (G3D) sets PLL_G3D and the G3D rail together, like the vendor kbase
+  (cal_dfs_set_rate, only while the domain is on; ours is GENPD_FLAG_ALWAYS_ON). The GPU
+  core clock now comes from PLL_G3D: exynos9820-g3d with samsung,gpu-clock-pll selects
+  mout_cmu_g3d_bus_user = PLL_G3D and mout_clk_g3d_busd = bus path (vendor cmucal:
+  busd parents BUS_USER / SWITCH_USER). Before: G3D_SWITCH 400 MHz on S-Boot's voltage.
+- S-Boot leaves PLL_G3D at 156 MHz (con0 0xa0600412: M 96, P 4, S 2).
+- panfrost devfreq (simple_ondemand) on the vendor table 156/200/260/325/377/433/572/650/
+  702 MHz, no opp-microvolt. Devfreq cooling from the g3d zone at 85 C.
+- Tested: glmark2 pinned 156 / 433 / 702 MHz scores 343 / 730 / 899 (the clock really
+  changes); no GPU faults; glmark2 --validate gives the same results at 156 and 702 MHz
+  (shading/texture differ from its reference images either way, a Mesa vs reference
+  difference). A 1080x1080 run on ondemand: score 612, mostly at 702 MHz, 55 C after.
+- iolite-monitor shows the GPU clock (devfreq cur_freq).
+- Before enabling G3D power-off: keep panfrost devfreq from setting rates while
+  suspended (ACPM must not touch G3D with the domain off).
