@@ -27,6 +27,7 @@ meson
 nano
 net-tools
 netctl
+networkmanager
 ninja
 openssh
 pkgconf

@@ -24,14 +24,18 @@ tar -cf - desktop/meson.build desktop/protocol desktop/compositor desktop/shell 
 	B=build-desktop
 	test $B/compositor/iolite-wm -nt /usr/local/bin/iolite-wm -o ! -e /usr/local/bin/iolite-wm &&
 		install -m755 $B/compositor/iolite-wm /usr/local/bin/iolite-wm && echo "installed /usr/local/bin/iolite-wm"
-	test $B/shell/iolite-home/iolite-home -nt /usr/local/bin/iolite-home -o ! -e /usr/local/bin/iolite-home &&
-		install -m755 $B/shell/iolite-home/iolite-home /usr/local/bin/iolite-home && echo "installed /usr/local/bin/iolite-home"
 	test -e $B/apps/iolite-monitor/iolite-monitor && install -m755 $B/apps/iolite-monitor/iolite-monitor /usr/local/bin/iolite-monitor
 	install -Dm644 desktop/apps/iolite-monitor/iolite-monitor.desktop /usr/local/share/applications/iolite-monitor.desktop
 	install -Dm644 desktop/apps/iolite-monitor/iolite-monitor.svg /usr/local/share/icons/hicolor/scalable/apps/iolite-monitor.svg
-	# Quickshell configs (power menu)
-	rm -rf /usr/local/share/iolite/shell/power && install -Dm644 desktop/shell/power/shell.qml /usr/local/share/iolite/shell/power/shell.qml
-	install -m755 desktop/shell/power/iolite-power /usr/local/bin/iolite-power
+	# Quickshell configs: power menu, the shell (bar, quick settings, home), Settings
+	for q in power iolite-shell settings; do
+		rm -rf /usr/local/share/iolite/shell/$q && mkdir -p /usr/local/share/iolite/shell/$q
+		install -m644 desktop/shell/$q/*.qml /usr/local/share/iolite/shell/$q/
+	done
+	install -m755 desktop/shell/power/iolite-power desktop/shell/iolite-shell/iolite-shell desktop/shell/settings/iolite-settings /usr/local/bin/
+	install -Dm644 desktop/shell/settings/iolite-settings.desktop /usr/local/share/applications/iolite-settings.desktop
+	install -Dm644 desktop/shell/settings/iolite-settings.svg /usr/local/share/icons/hicolor/scalable/apps/iolite-settings.svg
+	rm -f /usr/local/bin/iolite-home
 	# shared QML modules (Iolite.Theme) for the apps and the shell
 	rm -rf /usr/local/share/iolite/qml/Iolite && mkdir -p /usr/local/share/iolite/qml && cp -r desktop/theme/Iolite /usr/local/share/iolite/qml/
 	install -m644 desktop/compositor/dist/iolite-wm.service /etc/systemd/system/iolite-wm.service

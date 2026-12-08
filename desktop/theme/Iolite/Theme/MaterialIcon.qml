@@ -9,6 +9,9 @@ Text {
     font.family: "Material Symbols Rounded"
     font.pixelSize: size
     font.variableAxes: ({ "FILL": fill, "wght": weight, "opsz": Math.max(20, Math.min(48, size)) })
+    // distance-field rendering fills the overlapping contours of filled
+    // glyphs wrong (settings, light_mode, info...): rasterize them instead
+    renderType: Text.NativeRendering
     horizontalAlignment: Text.AlignHCenter
     verticalAlignment: Text.AlignVCenter
 }

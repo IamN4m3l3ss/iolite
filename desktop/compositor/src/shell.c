@@ -4,21 +4,24 @@
  * Today it is a placeholder that exercises every hook. The bottom gesture
  * bar works like a phone's:
  *   - quick flick up from the bar        -> home
- *   - longer / slower swipe up           -> running apps (iolite-home recents)
+ *   - longer / slower swipe up           -> running apps
  *   - swipe sideways along the bar       -> previous / older app
  *   - tap the bar                        -> toggle the on-screen keyboard
  * The bar lifts a little (vertically only) while a swipe is in progress and
  * turns light once a swipe is far enough to open running apps.
  *
- * Home, the app drawer and running apps are drawn by iolite-home, a
- * layer-shell client under the apps; the shell hides the apps to reveal it
- * and tells it which view to show with signals (USR2 home, USR1 recents).
+ * The status bar, quick settings, home, the app drawer and running apps are
+ * iolite-shell (Quickshell, layer-shell clients); home sits under the apps
+ * and this file hides the apps to reveal it, then tells it which view to
+ * show with one line on $XDG_RUNTIME_DIR/iolite-shell.sock ("home",
+ * "recents").
  *
  * Coordinates are logical pixels (panel 1440x3040 at scale 3 = 480x1013).
  */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <linux/input-event-codes.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -39,7 +42,7 @@
 #define TAP_MS		300
 #define LIFT_MAX	12	/* the pill lifts at most this much */
 #define KEYBOARD	"wvkbd-mobintl"
-#define HOME_APP	"iolite-home"
+#define SHELL_APP	"iolite-shell"
 
 static const float c_background[4] = { 0x0c / 255.f, 0x0d / 255.f, 0x10 / 255.f, 1 };
 static const float c_violet[4]     = { 0x7b / 255.f, 0x6c / 255.f, 0xf0 / 255.f, 1 };
@@ -51,7 +54,7 @@ struct iol_shell {
 	struct iol_server *server;
 	struct wlr_scene_rect *background;
 	struct wlr_scene_rect *pill;
-	bool home;			/* apps hidden, iolite-home showing */
+	bool home;			/* apps hidden, the shell home showing */
 
 	int32_t gesture_id;		/* touch id of the bar swipe, -1 if none */
 	double start_x, start_y, x, y;
@@ -81,11 +84,31 @@ static void place_pill(struct iol_shell *sh, double lift)
 	wlr_scene_node_set_position(&sh->pill->node, x, y);
 }
 
-static void tell_home(const char *sig)
+/* One line to a resident Quickshell client's socket. 0 if sent. */
+static int send_line(const char *sock, const char *line)
 {
-	char cmd[96];
-	snprintf(cmd, sizeof(cmd), "pkill -%s -x " HOME_APP, sig);
-	spawn(cmd);
+	const char *dir = getenv("XDG_RUNTIME_DIR");
+	struct sockaddr_un sa = { .sun_family = AF_UNIX };
+	if (!dir || snprintf(sa.sun_path, sizeof(sa.sun_path), "%s/%s", dir, sock) >= (int)sizeof(sa.sun_path))
+		return -1;
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return -1;
+	size_t n = strlen(line);
+	int ok = connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0 &&
+		 send(fd, line, n, MSG_NOSIGNAL) == (ssize_t)n;
+	close(fd);
+	return ok ? 0 : -1;
+}
+
+static void tell_home(const char *view)
+{
+	char line[32];
+	snprintf(line, sizeof(line), "%s\n", view);
+	if (send_line("iolite-shell.sock", line) < 0) {
+		wlr_log(WLR_INFO, "shell not running, starting it");
+		spawn("exec " SHELL_APP);
+	}
 }
 
 static void show_home(struct iol_shell *sh, bool home)
@@ -105,13 +128,13 @@ static void show_home(struct iol_shell *sh, bool home)
 static void go_home(struct iol_shell *sh)
 {
 	show_home(sh, true);
-	tell_home("USR2");
+	tell_home("home");
 }
 
 static void go_recents(struct iol_shell *sh)
 {
 	show_home(sh, true);
-	tell_home("USR1");
+	tell_home("recents");
 }
 
 /* back: the previous app (second most recent); forward: the oldest one.
@@ -162,20 +185,10 @@ static void add_sample(struct iol_shell *sh, double y, uint32_t ms)
 	sh->nsamples++;
 }
 
-/* Ask the resident power menu to open: one line on its socket. 0 if sent. */
+/* Ask the resident power menu to open. 0 if sent. */
 static int power_menu_open(void)
 {
-	const char *dir = getenv("XDG_RUNTIME_DIR");
-	struct sockaddr_un sa = { .sun_family = AF_UNIX };
-	if (!dir || snprintf(sa.sun_path, sizeof(sa.sun_path), "%s/iolite-power.sock", dir) >= (int)sizeof(sa.sun_path))
-		return -1;
-	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-	if (fd < 0)
-		return -1;
-	int ok = connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0 &&
-		 send(fd, "open\n", 5, MSG_NOSIGNAL) == 5;
-	close(fd);
-	return ok ? 0 : -1;
+	return send_line("iolite-power.sock", "open\n");
 }
 
 static int power_held(void *data)
@@ -209,7 +222,7 @@ void shell_init(struct iol_server *server)
 void shell_ready(struct iol_server *server)
 {
 	/* WAYLAND_DISPLAY is set now: start the shell's own clients. */
-	spawn("exec " HOME_APP);
+	spawn("exec " SHELL_APP);
 	spawn("exec " KEYBOARD " --hidden");
 	spawn("exec " POWER_MENU " --daemon");	/* resident, so holding power opens it at once */
 }

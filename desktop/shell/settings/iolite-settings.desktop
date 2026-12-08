@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+GenericName=System settings
+Comment=Wi-Fi, Bluetooth, display, battery
+Exec=iolite-settings
+Icon=iolite-settings
+Categories=Settings;System;
+Keywords=wifi;bluetooth;brightness;battery;network;
+StartupWMClass=iolite-settings

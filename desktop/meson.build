@@ -23,5 +23,4 @@ layer_shell_xml = proto_dir / 'wlr-layer-shell-unstable-v1.xml'
 foreign_toplevel_xml = proto_dir / 'wlr-foreign-toplevel-management-unstable-v1.xml'
 
 subdir('compositor')
-subdir('shell/iolite-home')
 subdir('apps/iolite-monitor')

@@ -73,7 +73,7 @@ struct iol_server {
 	struct wl_listener new_layer_surface;
 	struct wl_list layer_surfaces;	/* iol_layer_surface.link */
 
-	struct wlr_foreign_toplevel_manager_v1 *ftl_mgr;	/* app list for iolite-home */
+	struct wlr_foreign_toplevel_manager_v1 *ftl_mgr;	/* app list for the shell (running apps) */
 	struct wl_listener new_decoration;	/* xdg-decoration: always server side */
 	struct wl_listener new_virtual_keyboard;	/* on-screen keyboards */
 

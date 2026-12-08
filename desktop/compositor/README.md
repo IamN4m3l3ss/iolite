@@ -15,7 +15,6 @@ switching, the look) lives in `src/shell.c`.
 | `src/input.c` | touch routing (shell first, then the surface under the finger), keys, optional pointer |
 | `src/output.c` | the panel: mode, scale, frame loop, `IOLITE_DEBUG_FPS` |
 | `src/main.c` | setup, protocols, `spawn()` |
-| `home/iolite-home.c` | home screen, app drawer, running apps: a layer-shell client the shell reveals |
 | `dist/iolite-wm.service` | runs it as `alarm` in a logind session on tty1 |
 
 Scene stacking (bottom to top, `enum iol_layer`): layer-shell background,
@@ -46,11 +45,17 @@ shell's; apps and the keyboard sit above it):
 - sideways along the bar = previous / older app
 - tap = on-screen keyboard (wvkbd, started hidden)
 
-iolite-home: home has the clock and a dock (`~/.config/iolite/home-dock`, desktop
-ids one per line); swipe up on home = app drawer, pull down = back. Running apps:
-tap a card to switch, swipe it sideways to close. `~/.config/iolite/home-hidden`
-leaves apps out. `IOLITE_HOME_VIEW=drawer|recents iolite-home` previews a view
-over everything (development).
+The shell is `../shell/iolite-shell` (Quickshell): status bar, quick settings
+(tap the bar), notifications, home, app drawer, running apps. The compositor
+starts it and, on the gestures above, hides the apps and writes `home` or
+`recents` to `$XDG_RUNTIME_DIR/iolite-shell.sock` (restarting the shell if
+the socket is dead). Home: clock and a dock (`~/.config/iolite/home-dock`,
+desktop ids one per line, long press in the drawer pins); swipe up = drawer,
+which lists installed apps live (DesktopEntries). Running apps: tap a card to
+switch, fling it up to close. `~/.config/iolite/home-hidden` leaves apps out.
+`iolite-shell home|drawer|recents|quick` drives it from a shell.
+Settings (Wi-Fi via NetworkManager+iwd, Bluetooth, display, battery, about)
+is `../shell/settings`: `iolite-settings [page]`.
 
 ## The display
 
@@ -72,7 +77,7 @@ compositor will not need to change for that.
 - **Compositor stays C**: iolite-wm on wlroots 0.20 + scenefx (blur,
   rounded corners, shadows). No Smithay rewrite.
 - **Shell in Quickshell/QML**: status bar, home, app drawer, running apps,
-  quick panel. iolite-home (C) is the stopgap until then.
+  quick panel: `../shell/iolite-shell` (in place since 2026-12-08).
 - **Rust** for the on-screen keyboard (wvkbd is the stopgap) and
   background services.
 - Look: Caelestia-like desktop shell, not basic mobile. The panel's

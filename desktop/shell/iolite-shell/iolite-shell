@@ -1,0 +1,12 @@
+#!/bin/sh
+# The iolite shell (Quickshell config in /usr/local/share/iolite/shell/iolite-shell).
+#   iolite-shell             start it (iolite-wm does at session start)
+#   iolite-shell home|recents|quick   send it a command
+P=/usr/local/share/iolite/shell/iolite-shell
+export QML_XHR_ALLOW_FILE_READ=1
+export QML_IMPORT_PATH=/usr/local/share/iolite/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}
+if [ -n "$1" ]; then
+	exec quickshell ipc -p "$P" call shell "$1"
+fi
+pgrep -u "$(id -u)" -f "quickshell -p $P\$" >/dev/null && exit 0
+exec quickshell -p "$P"

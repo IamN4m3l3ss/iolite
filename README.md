@@ -19,7 +19,7 @@ The repo is grouped by layer, from the hardware up:
 | `platform/tools/` | on-phone debug tools (register reads, framebuffer viewer, ...) |
 | `system/rootfs/` | Arch root: build script and overlay (units, snapshot hook) |
 | `desktop/compositor/` | iolite-wm: the compositor (C, wlroots 0.20 + scenefx) |
-| `desktop/shell/` | iolite-home (stopgap home/drawer/recents), Quickshell shell next |
+| `desktop/shell/` | Quickshell: iolite-shell (bar, quick settings, notifications, home, drawer, running apps), Settings, power menu |
 | `desktop/apps/` | iolite-ui (status/performance screen) |
 | `dev/` | PC-side: ssh/serial/telnet helpers, flashing, patch export |
 | `docs/` | bring-up log, device recon, Wi-Fi plan |

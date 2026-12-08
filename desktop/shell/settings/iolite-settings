@@ -1,0 +1,11 @@
+#!/bin/sh
+# Settings app (Quickshell config in /usr/local/share/iolite/shell/settings).
+#   iolite-settings [wifi|bluetooth|display|battery|about]
+# A second launch reuses the running one and opens the page there.
+P=/usr/local/share/iolite/shell/settings
+export QML_XHR_ALLOW_FILE_READ=1
+export QML_IMPORT_PATH=/usr/local/share/iolite/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}
+if pgrep -u "$(id -u)" -f "quickshell -p $P\$" >/dev/null; then
+	exec quickshell ipc -p "$P" call settings open "${1:-main}"
+fi
+IOLITE_SETTINGS_PAGE="${1:-main}" exec quickshell -p "$P"
