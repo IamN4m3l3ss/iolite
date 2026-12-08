@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Tue, 8 Dec 2026 17:07:10 +0100
+Subject: [PATCH 34/34] PCI: dwc: exynos9820: share the ELBI mapping with the
+ DWC core
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/pci/controller/dwc/pcie-exynos9820.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/pci/controller/dwc/pcie-exynos9820.c b/drivers/pci/controller/dwc/pcie-exynos9820.c
+index 22c7f530d..935bca486 100644
+--- a/drivers/pci/controller/dwc/pcie-exynos9820.c
++++ b/drivers/pci/controller/dwc/pcie-exynos9820.c
+@@ -308,6 +308,7 @@ static int exynos9820_pcie_probe(struct platform_device *pdev)
+ 	ep->elbi = devm_platform_ioremap_resource_byname(pdev, "elbi");
+ 	if (IS_ERR(ep->elbi))
+ 		return PTR_ERR(ep->elbi);
++	ep->pci.elbi_base = ep->elbi;	/* or the DWC core maps it again */
+ 	ep->phy = devm_platform_ioremap_resource_byname(pdev, "phy");
+ 	if (IS_ERR(ep->phy))
+ 		return PTR_ERR(ep->phy);

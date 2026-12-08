@@ -47,6 +47,7 @@ ln -sf /etc/systemd/system/iolite-screen.service "$STAGE/etc/systemd/system/mult
 mkdir -p "$STAGE/etc/systemd/system/bluetooth.target.wants"
 ln -sf /usr/lib/systemd/system/bluetooth.service "$STAGE/etc/systemd/system/bluetooth.target.wants/bluetooth.service"
 ln -sf /usr/lib/systemd/system/bluetooth.service "$STAGE/etc/systemd/system/dbus-org.bluez.service"
+ln -sf /usr/lib/systemd/system/iwd.service "$STAGE/etc/systemd/system/multi-user.target.wants/iwd.service"
 
 # No fstab entries: root is mounted by the initramfs over NBD.
 printf "# root is mounted by the d2s initramfs (UFS userdata, or /dev/nbd0 from the PC)\n" > "$STAGE/etc/fstab"

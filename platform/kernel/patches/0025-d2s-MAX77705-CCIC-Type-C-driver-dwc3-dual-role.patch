@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Mon, 7 Dec 2026 21:16:39 +0100
-Subject: [PATCH 25/31] d2s: MAX77705 CCIC Type-C driver, dwc3 dual role
+Subject: [PATCH 25/34] d2s: MAX77705 CCIC Type-C driver, dwc3 dual role
 
 - usb: typec: max77705 from exynos9820-mainline-android: Type-C port, data
   role switch, VBUS from the charger's OTG boost, PD sink up to 9 V / 15 W

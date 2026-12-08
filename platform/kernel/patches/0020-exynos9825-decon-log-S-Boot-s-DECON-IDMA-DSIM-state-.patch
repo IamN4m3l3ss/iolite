@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Mon, 7 Dec 2026 16:51:56 +0100
-Subject: [PATCH 20/31] exynos9825-decon: log S-Boot's DECON/IDMA/DSIM state at
+Subject: [PATCH 20/34] exynos9825-decon: log S-Boot's DECON/IDMA/DSIM state at
  probe (before any write)
 
 To compare normal and charger (LPM) boots.

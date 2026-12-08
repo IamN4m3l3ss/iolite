@@ -1,0 +1,652 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Tue, 8 Dec 2026 17:00:59 +0100
+Subject: [PATCH 32/34] d2s: Exynos9820 PCIe ch0 host + BCM4375 in brcmfmac
+ (Wi-Fi bring-up)
+
+- PCI: dwc: pcie-exynos9820: GEN2 x1 channel 0 (BLK_FSYS1), the Wi-Fi
+  link. PHY tables, ELBI resets and link sequence from the vendor
+  pcie-exynos-host-v0.c / pci-exynos9820_cal.c; legacy INTx, no L1SS.
+- dts: pcie_0 node, CLKREQ/PERST pins; d2s WL_REG_ON (gpg0-5) as the
+  vpcie3v3 supply.
+- brcmfmac: BCM4375 (chip 0x4375, PCIe 0x4475): TCM base 0x170000 (the
+  vendor DHD's 4369 base), random seed like the 4377.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts |  29 ++
+ .../boot/dts/exynos/exynos9825-pinctrl.dtsi   |  12 +
+ arch/arm64/boot/dts/exynos/exynos9825.dtsi    |  35 ++
+ .../broadcom/brcm80211/brcmfmac/chip.c        |   1 +
+ .../broadcom/brcm80211/brcmfmac/pcie.c        |   3 +
+ .../broadcom/brcm80211/include/brcm_hw_ids.h  |   2 +
+ drivers/pci/controller/dwc/Kconfig            |   9 +
+ drivers/pci/controller/dwc/Makefile           |   1 +
+ drivers/pci/controller/dwc/pcie-exynos9820.c  | 409 ++++++++++++++++++
+ 9 files changed, 501 insertions(+)
+ create mode 100644 drivers/pci/controller/dwc/pcie-exynos9820.c
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index 843cb3bbe..f9b8d9864 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -139,6 +139,19 @@ usb_vdd33: regulator-usb-vdd33 {
+ 		regulator-max-microvolt = <3300000>;
+ 	};
+ 
++	/* BCM4375 WL_REG_ON; the vendor waits 200 ms before PCIe link-up */
++	wlan_reg_on: regulator-wlan-reg-on {
++		compatible = "regulator-fixed";
++		regulator-name = "wlan_reg_on";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		gpio = <&gpg0 5 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <200000>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&wlan_en>;
++	};
++
+ 	usb_vdd10: regulator-usb-vdd10 {
+ 		compatible = "regulator-fixed";
+ 		regulator-name = "vdd10";
+@@ -380,7 +393,23 @@ bluetooth {
+ 	};
+ };
+ 
++/*
++ * BCM4375 Wi-Fi on PCIe ch0. WLAN_REG_ON gpg0-5 (stock cfg_wlanen);
++ * host-wake gpa0-7 is unused (brcmfmac PCIe takes INTx).
++ */
++&pcie_0 {
++	reset-gpios = <&gpf2 2 GPIO_ACTIVE_LOW>;
++	vpcie3v3-supply = <&wlan_reg_on>;
++	status = "okay";
++};
++
+ &pinctrl_peric0 {
++	wlan_en: wlan-en-pins {
++		samsung,pins = "gpg0-5";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++	};
++
+ 	bt_btwake: bt-btwake-pins {
+ 		samsung,pins = "gpg2-0";
+ 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-pinctrl.dtsi b/arch/arm64/boot/dts/exynos/exynos9825-pinctrl.dtsi
+index ac8d3dfc3..be7c41ab1 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-pinctrl.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos9825-pinctrl.dtsi
+@@ -497,6 +497,18 @@ ufs_refclk_out: ufs-refclk-out {
+ 		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+ 	};
+ 
++
++	pcie0_clkreq: pcie0-clkreq-pins {
++		samsung,pins = "gpf2-0";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
++	};
++
++	pcie0_perst: pcie0-perst-pins {
++		samsung,pins = "gpf2-2";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++	};
+ };
+ 
+ &pinctrl_peric0 {
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825.dtsi b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+index c23c65e80..60603d6a1 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+@@ -814,6 +814,41 @@ cmu_fsys1: clock-controller@13c00000 {
+ 			clock-names = "oscclk", "bus";
+ 		};
+ 
++		/* GEN2 x1 channel 0: the Wi-Fi link (stock pcie0@13ED0000) */
++		pcie_0: pcie@13ed0000 {
++			compatible = "samsung,exynos9820-pcie";
++			reg = <0x13ed0000 0x1000>,
++			      <0x13ef0000 0x1000>,
++			      <0x13ee0000 0x200>,
++			      <0x13f00000 0x1000>,
++			      <0x14ffe000 0x2000>;
++			reg-names = "elbi", "phy", "pcs", "dbi", "config";
++			interrupts = <GIC_SPI 253 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&cmu_fsys1 CLK_GOUT_FSYS1_PCIE_GEN2_DBI_ACLK>,
++				 <&cmu_fsys1 CLK_GOUT_FSYS1_PCIE_GEN2_MSTR_ACLK>,
++				 <&cmu_fsys1 CLK_GOUT_FSYS1_PCIE_GEN2_SLV_ACLK>,
++				 <&cmu_fsys1 CLK_GOUT_FSYS1_PCIE_GEN2_PCIE_SUB_CTRL_INST_0_I_DRIVER_APB_CLK>,
++				 <&cmu_fsys1 CLK_GOUT_FSYS1_PCIE_GEN2_PIPE2_DIGITAL_X1_WRAP_INST_0_I_APB_PCLK_SCL>,
++				 <&cmu_fsys1 CLK_GOUT_FSYS1_PCIE_GEN2_IEEE1500_WRAPPER_FOR_PCIEG2_PHY_X1_INST_0_I_SCL_APB_PCLK>,
++				 <&cmu_fsys1 CLK_GOUT_FSYS1_PCIE_GEN2_PHY_REFCLK_IN>;
++			clock-names = "dbi", "mstr", "slv", "apb", "pcs", "phy", "ref";
++			samsung,pmu-syscon = <&pmu_system_controller>;
++			samsung,sysreg = <&sysreg_fsys1 0x1044>;
++			pinctrl-names = "default";
++			pinctrl-0 = <&pcie0_clkreq &pcie0_perst>;
++			device_type = "pci";
++			#address-cells = <3>;
++			#size-cells = <2>;
++			ranges = <0x82000000 0x0 0x14000000 0x0 0x14000000 0x0 0xff0000>;
++			bus-range = <0x00 0xff>;
++			num-lanes = <1>;
++			max-link-speed = <1>;
++			#interrupt-cells = <1>;
++			interrupt-map-mask = <0 0 0 0>;
++			interrupt-map = <0 0 0 0 &gic GIC_SPI 253 IRQ_TYPE_LEVEL_HIGH>;
++			status = "disabled";
++		};
++
+ 		ufs_0_phy: phy@13d64000 {
+ 			compatible = "samsung,exynos9820-ufs-phy";
+ 			reg = <0x13d64000 0x800>;
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c
+index 4adc0d0e4..292d5b7d6 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c
+@@ -740,6 +740,7 @@ static u32 brcmf_chip_tcm_rambase(struct brcmf_chip_priv *ci)
+ 		return 0x160000;
+ 	case BRCM_CC_43751_CHIP_ID:
+ 	case BRCM_CC_43752_CHIP_ID:
++	case BRCM_CC_4375_CHIP_ID:
+ 	case BRCM_CC_4377_CHIP_ID:
+ 		return 0x170000;
+ 	case BRCM_CC_4378_CHIP_ID:
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+index 55f4d7b97..bf6a77a5f 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+@@ -67,6 +67,7 @@ BRCMF_FW_DEF(4366B, "brcmfmac4366b-pcie");
+ BRCMF_FW_DEF(4366C, "brcmfmac4366c-pcie");
+ BRCMF_FW_DEF(4371, "brcmfmac4371-pcie");
+ BRCMF_FW_CLM_DEF(43752, "brcmfmac43752-pcie");
++BRCMF_FW_CLM_DEF(4375, "brcmfmac4375-pcie");
+ BRCMF_FW_CLM_DEF(4377B3, "brcmfmac4377b3-pcie");
+ BRCMF_FW_CLM_DEF(4378B1, "brcmfmac4378b1-pcie");
+ BRCMF_FW_CLM_DEF(4378B3, "brcmfmac4378b3-pcie");
+@@ -108,6 +109,7 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
+ 	BRCMF_FW_ENTRY(BRCM_CC_43666_CHIP_ID, 0xFFFFFFF0, 4366C),
+ 	BRCMF_FW_ENTRY(BRCM_CC_4371_CHIP_ID, 0xFFFFFFFF, 4371),
+ 	BRCMF_FW_ENTRY(BRCM_CC_43752_CHIP_ID, 0xFFFFFFFF, 43752),
++	BRCMF_FW_ENTRY(BRCM_CC_4375_CHIP_ID, 0xFFFFFFFF, 4375),
+ 	BRCMF_FW_ENTRY(BRCM_CC_4377_CHIP_ID, 0xFFFFFFFF, 4377B3), /* revision ID 4 */
+ 	BRCMF_FW_ENTRY(BRCM_CC_4378_CHIP_ID, 0x0000000F, 4378B1), /* revision ID 3 */
+ 	BRCMF_FW_ENTRY(BRCM_CC_4378_CHIP_ID, 0xFFFFFFE0, 4378B3), /* revision ID 5 */
+@@ -2757,6 +2759,7 @@ static const struct pci_device_id brcmf_pcie_devid_table[] = {
+ 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4366_5G_DEVICE_ID, BCA),
+ 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4371_DEVICE_ID, WCC),
+ 	BRCMF_PCIE_DEVICE(BRCM_PCIE_43596_DEVICE_ID, CYW),
++	BRCMF_PCIE_DEVICE(BRCM_PCIE_4375_DEVICE_ID, WCC_SEED),
+ 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4377_DEVICE_ID, WCC_SEED),
+ 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4378_DEVICE_ID, WCC_SEED),
+ 	BRCMF_PCIE_DEVICE(BRCM_PCIE_4387_DEVICE_ID, WCC_SEED),
+diff --git a/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h b/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h
+index df3b67ba4..0300480dd 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h
++++ b/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h
+@@ -54,6 +54,7 @@
+ #define BRCM_CC_4371_CHIP_ID		0x4371
+ #define BRCM_CC_43751_CHIP_ID		43751
+ #define BRCM_CC_43752_CHIP_ID		43752
++#define BRCM_CC_4375_CHIP_ID		0x4375
+ #define BRCM_CC_4377_CHIP_ID		0x4377
+ #define BRCM_CC_4378_CHIP_ID		0x4378
+ #define BRCM_CC_4387_CHIP_ID		0x4387
+@@ -96,6 +97,7 @@
+ #define BRCM_PCIE_4371_DEVICE_ID	0x440d
+ #define BRCM_PCIE_43596_DEVICE_ID	0x4415
+ #define BRCM_PCIE_43752_DEVICE_ID	0x449d
++#define BRCM_PCIE_4375_DEVICE_ID	0x4475
+ #define BRCM_PCIE_4377_DEVICE_ID	0x4488
+ #define BRCM_PCIE_4378_DEVICE_ID	0x4425
+ #define BRCM_PCIE_4387_DEVICE_ID	0x4433
+diff --git a/drivers/pci/controller/dwc/Kconfig b/drivers/pci/controller/dwc/Kconfig
+index aa0b784c8..b7d264060 100644
+--- a/drivers/pci/controller/dwc/Kconfig
++++ b/drivers/pci/controller/dwc/Kconfig
+@@ -389,6 +389,15 @@ config PCIE_ROCKCHIP_DW_EP
+ 	  Enables support for the DesignWare PCIe controller in the
+ 	  Rockchip SoC (except RK3399) to work in endpoint mode.
+ 
++config PCIE_EXYNOS9820
++	tristate "Samsung Exynos9820 PCIe controller (Wi-Fi channel)"
++	depends on ARCH_EXYNOS || COMPILE_TEST
++	depends on OF && MFD_SYSCON
++	select PCIE_DW_HOST
++	help
++	  The GEN2 x1 PCIe channel 0 in BLK_FSYS1 of Exynos9820/9825, which
++	  connects the Broadcom BCM4375 Wi-Fi on the Galaxy S10/Note10.
++
+ config PCI_EXYNOS
+ 	tristate "Samsung Exynos PCIe controller"
+ 	depends on ARCH_EXYNOS || COMPILE_TEST
+diff --git a/drivers/pci/controller/dwc/Makefile b/drivers/pci/controller/dwc/Makefile
+index d4f88cfc6..4663d4de5 100644
+--- a/drivers/pci/controller/dwc/Makefile
++++ b/drivers/pci/controller/dwc/Makefile
+@@ -9,6 +9,7 @@ obj-$(CONFIG_PCIE_ANDES_QILAI) += pcie-andes-qilai.o
+ obj-$(CONFIG_PCIE_ESWIN) += pcie-eswin.o
+ obj-$(CONFIG_PCI_DRA7XX) += pci-dra7xx.o
+ obj-$(CONFIG_PCI_EXYNOS) += pci-exynos.o
++obj-$(CONFIG_PCIE_EXYNOS9820) += pcie-exynos9820.o
+ obj-$(CONFIG_PCIE_FU740) += pcie-fu740.o
+ obj-$(CONFIG_PCI_IMX6) += pci-imx6.o
+ obj-$(CONFIG_PCIE_NXP_S32G) += pcie-nxp-s32g.o
+diff --git a/drivers/pci/controller/dwc/pcie-exynos9820.c b/drivers/pci/controller/dwc/pcie-exynos9820.c
+new file mode 100644
+index 000000000..22c7f530d
+--- /dev/null
++++ b/drivers/pci/controller/dwc/pcie-exynos9820.c
+@@ -0,0 +1,409 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Exynos9820 PCIe host: the GEN2 x1 channel 0 in BLK_FSYS1 that carries
++ * the BCM4375 Wi-Fi on the Galaxy S10/Note10 family.
++ *
++ * Sequence and PHY values from Samsung's vendor kernel
++ * (pcie-exynos-host-v0.c, pci-exynos9820_cal.c). Only channel 0, legacy
++ * INTx (the vendor never enables MSI for the 4375), no L1 substates.
++ */
++#include <linux/bitfield.h>
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/interrupt.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/pci.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++
++#include "pcie-designware.h"
++
++/* ELBI (application) registers */
++#define ELBI_IRQ_PULSE			0x000
++#define  IRQ_INTA_ASSERT		BIT(0)
++#define  IRQ_INTB_ASSERT		BIT(2)
++#define  IRQ_INTC_ASSERT		BIT(4)
++#define  IRQ_INTD_ASSERT		BIT(6)
++#define ELBI_IRQ_LEVEL			0x004
++#define ELBI_IRQ_SPECIAL		0x008
++#define ELBI_IRQ_EN_PULSE		0x00c
++#define ELBI_IRQ_EN_LEVEL		0x010
++#define ELBI_IRQ_EN_SPECIAL		0x014
++#define ELBI_SW_WAKE			0x018
++#define ELBI_APP_LTSSM_ENABLE		0x02c
++#define ELBI_IRQ_TOE_EN_PULSE2		0x034
++#define ELBI_IRQ_TOE_EN_LEVEL		0x038
++#define ELBI_RDLH_LINKUP		0x074
++#define  LTSSM_STATE_MASK		0x1f
++#define ELBI_APP_REQ_EXIT_L1_MODE	0x0f4
++#define  APP_REQ_EXIT_L1_MODE		BIT(0)
++#define  L1_REQ_NAK_CONTROL_MASTER	BIT(4)
++#define ELBI_LINKDOWN_RST_CTRL_SEL	0x1b8
++#define  LINKDOWN_RST_MANUAL		BIT(1)
++#define ELBI_SOFT_CORE_RESET		0x1d0
++#define ELBI_PCS_G_RST			0x288
++#define ELBI_PHY_RST			0x28c
++#define ELBI_MAC_RST			0x290
++#define ELBI_QCH_SEL			0x2c8
++#define  QCH_CLOCK_GATING_MASK		GENMASK(11, 0)
++
++/* PCS */
++#define PCS_L1SS_CTRL			0x00c
++#define PCS_CDR_CTRL			0x0d0
++#define PCS_RX_ELECIDLE			0x0ec
++#define  PCS_IGNORE_ELECIDLE		BIT(3)
++#define PCS_TX_LATENCY			0x0f8
++#define PCS_REFCLK_OUT0			0x100
++#define PCS_REFCLK_OUT1			0x104
++
++/* PMU */
++#define PMU_PCIE_PHY_CONTROL		0x71c
++
++/* SYSREG_FSYS1 PCIe ch0 block (DT samsung,sysreg offset) */
++#define SYSREG_PCIE_CTRL		0x0
++#define SYSREG_PCIE_PHY_CTRL		0xc
++
++/* DWC port logic, vendor values */
++#define DBI_AUX_CLK_FREQ		0xb40
++#define  AUX_CLK_FREQ_26MHZ		0x1a
++#define DBI_L1_SUBSTATES		0xb44
++#define  L1_SUBSTATES_VAL		0xea
++
++/* 26 MHz reference, Gen2 tables for channel 0 */
++static const u8 exynos9820_pcie_cmn[48] = {
++	0x01, 0xE1, 0x05, 0x00, 0x88, 0x88, 0x88, 0x0C,
++	0x61, 0x45, 0x65, 0x24, 0x33, 0x18, 0xE3, 0xFC,
++	0xD8, 0x05, 0xE6, 0x80, 0x00, 0x00, 0x00, 0x00,
++	0x60, 0x11, 0x00, 0xA0, 0x05, 0x04, 0x18, 0x88,
++	0xC0, 0xFF, 0x9B, 0x52, 0x22, 0x30, 0x4F, 0xDC,
++	0x40, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x80,
++};
++
++static const u8 exynos9820_pcie_trsv[80] = {
++	0x31, 0x40, 0x37, 0x99, 0x85, 0x00, 0xC0, 0xFF,
++	0xFF, 0x3F, 0x8C, 0xC8, 0x02, 0x01, 0x88, 0x80,
++	0x06, 0x90, 0x6C, 0x66, 0x09, 0x61, 0x42, 0x44,
++	0xC6, 0x50, 0x0A, 0x33, 0x58, 0xE7, 0x20, 0x22,
++	0x80, 0x38, 0x05, 0x85, 0x00, 0x00, 0x00, 0x7E,
++	0x00, 0x00, 0x55, 0x15, 0xAC, 0xAA, 0x3E, 0x00,
++	0x00, 0x00, 0x20, 0x3F, 0x00, 0x03, 0x01, 0x00,
++	0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40,
++	0x05, 0x85, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00,
++};
++
++struct exynos9820_pcie {
++	struct dw_pcie pci;
++	void __iomem *elbi;
++	void __iomem *phy;
++	void __iomem *pcs;
++	struct regmap *pmu;
++	struct regmap *sysreg;
++	u32 sysreg_off;
++	struct clk_bulk_data *clks;
++	int num_clks;
++	struct gpio_desc *perst;
++	struct regulator *vpcie;
++};
++
++#define to_exynos9820_pcie(x) dev_get_drvdata((x)->dev)
++
++static void ex_elbi_rmw(struct exynos9820_pcie *ep, u32 reg, u32 clr, u32 set)
++{
++	writel((readl(ep->elbi + reg) & ~clr) | set, ep->elbi + reg);
++}
++
++static void ex_pcs_rmw(struct exynos9820_pcie *ep, u32 reg, u32 clr, u32 set)
++{
++	writel((readl(ep->pcs + reg) & ~clr) | set, ep->pcs + reg);
++}
++
++/* Toggle an ELBI reset bit 1 -> 0 -> 1 like the vendor cal code */
++static void ex_pulse_reset(struct exynos9820_pcie *ep, u32 reg, unsigned int us)
++{
++	writel(1, ep->elbi + reg);
++	udelay(10);
++	writel(0, ep->elbi + reg);
++	udelay(10);
++	writel(1, ep->elbi + reg);
++	udelay(us);
++}
++
++static void exynos9820_pcie_phy_power_on(struct exynos9820_pcie *ep)
++{
++	regmap_update_bits(ep->pmu, PMU_PCIE_PHY_CONTROL, BIT(0), BIT(0));
++
++	/* phy_all_pwrdn_clear */
++	ex_pcs_rmw(ep, PCS_REFCLK_OUT0, BIT(6), 0);
++	ex_pcs_rmw(ep, PCS_REFCLK_OUT1, BIT(7), 0);
++	writel(0xc0, ep->phy + 0x20 * 4);
++	writel(0x7e, ep->phy + 0x57 * 4);
++}
++
++static void exynos9820_pcie_phy_config(struct exynos9820_pcie *ep)
++{
++	u32 off = ep->sysreg_off;
++	int i;
++
++	/* PCS high speed, lane 0 enable */
++	regmap_update_bits(ep->sysreg, off + SYSREG_PCIE_CTRL, BIT(1), BIT(1));
++	regmap_update_bits(ep->sysreg, off + SYSREG_PCIE_PHY_CTRL,
++			   GENMASK(7, 1), 0x3 << 2);
++	regmap_update_bits(ep->sysreg, off + SYSREG_PCIE_PHY_CTRL,
++			   BIT(12), BIT(12));
++
++	ex_pulse_reset(ep, ELBI_PCS_G_RST, 10);
++
++	for (i = 0; i < ARRAY_SIZE(exynos9820_pcie_cmn); i++)
++		writel(exynos9820_pcie_cmn[i], ep->phy + i * 4);
++	for (i = 0; i < ARRAY_SIZE(exynos9820_pcie_trsv); i++)
++		writel(exynos9820_pcie_trsv[i], ep->phy + (0x30 + i) * 4);
++
++	writel(0x70, ep->pcs + PCS_TX_LATENCY);
++	writel(0x87, ep->pcs + PCS_REFCLK_OUT0);
++	writel(0x50, ep->pcs + PCS_REFCLK_OUT1);
++	ex_pcs_rmw(ep, PCS_L1SS_CTRL, BIT(1), BIT(4));
++
++	ex_pulse_reset(ep, ELBI_MAC_RST, 10);
++	ex_pulse_reset(ep, ELBI_PHY_RST, 100);
++
++	/* CDR reset */
++	ex_pcs_rmw(ep, PCS_CDR_CTRL, 0, 0x3 << 6);
++	udelay(20);
++	ex_pcs_rmw(ep, PCS_CDR_CTRL, 0x3 << 6, 0x2 << 6);
++	ex_pcs_rmw(ep, PCS_CDR_CTRL, 0x3 << 6, 0);
++}
++
++static irqreturn_t exynos9820_pcie_irq(int irq, void *arg)
++{
++	struct exynos9820_pcie *ep = arg;
++	u32 pulse, level, special;
++
++	pulse = readl(ep->elbi + ELBI_IRQ_PULSE);
++	writel(pulse, ep->elbi + ELBI_IRQ_PULSE);
++	level = readl(ep->elbi + ELBI_IRQ_LEVEL);
++	writel(level, ep->elbi + ELBI_IRQ_LEVEL);
++	special = readl(ep->elbi + ELBI_IRQ_SPECIAL);
++	writel(special, ep->elbi + ELBI_IRQ_SPECIAL);
++
++	/* INTx itself is handled by the endpoint driver on this shared line */
++	return (pulse | level | special) ? IRQ_HANDLED : IRQ_NONE;
++}
++
++static int exynos9820_pcie_host_init(struct dw_pcie_rp *pp)
++{
++	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
++	struct exynos9820_pcie *ep = to_exynos9820_pcie(pci);
++	u16 cap;
++	u32 val;
++
++	exynos9820_pcie_phy_power_on(ep);
++
++	/* DBI accesses before the link is up need rx elecidle ignored */
++	ex_pcs_rmw(ep, PCS_RX_ELECIDLE, 0, PCS_IGNORE_ELECIDLE);
++
++	writel(0, ep->elbi + ELBI_SOFT_CORE_RESET);
++	udelay(20);
++	writel(1, ep->elbi + ELBI_SOFT_CORE_RESET);
++
++	gpiod_set_value_cansleep(ep->perst, 0);
++	usleep_range(18000, 20000);
++
++	ex_elbi_rmw(ep, ELBI_APP_REQ_EXIT_L1_MODE, 0,
++		    APP_REQ_EXIT_L1_MODE | L1_REQ_NAK_CONTROL_MASTER);
++	writel(LINKDOWN_RST_MANUAL, ep->elbi + ELBI_LINKDOWN_RST_CTRL_SEL);
++	ex_elbi_rmw(ep, ELBI_QCH_SEL, QCH_CLOCK_GATING_MASK, 0);
++
++	exynos9820_pcie_phy_config(ep);
++	ex_elbi_rmw(ep, ELBI_SW_WAKE, BIT(1), 0);
++
++	/* vendor exynos_pcie_setup_rc, without ASPM: no L1SS sequencer yet */
++	cap = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
++	dw_pcie_dbi_ro_wr_en(pci);
++	if (cap) {
++		val = dw_pcie_readl_dbi(pci, cap + PCI_EXP_LNKCAP);
++		val &= ~(PCI_EXP_LNKCAP_L1EL | PCI_EXP_LNKCAP_MLW |
++			 PCI_EXP_LNKCAP_SLS | PCI_EXP_LNKCAP_ASPMS);
++		val |= FIELD_PREP(PCI_EXP_LNKCAP_L1EL, 7) |	/* vendor: > 64 us */
++		       FIELD_PREP(PCI_EXP_LNKCAP_MLW, 1) |
++		       PCI_EXP_LNKCAP_SLS_5_0GB;
++		dw_pcie_writel_dbi(pci, cap + PCI_EXP_LNKCAP, val);
++	}
++	dw_pcie_writel_dbi(pci, DBI_AUX_CLK_FREQ, AUX_CLK_FREQ_26MHZ);
++	dw_pcie_writel_dbi(pci, DBI_L1_SUBSTATES, L1_SUBSTATES_VAL);
++	dw_pcie_dbi_ro_wr_dis(pci);
++
++	/* INTx assert events only; everything else masked */
++	writel(IRQ_INTA_ASSERT | IRQ_INTB_ASSERT | IRQ_INTC_ASSERT |
++	       IRQ_INTD_ASSERT, ep->elbi + ELBI_IRQ_EN_PULSE);
++	writel(0, ep->elbi + ELBI_IRQ_TOE_EN_PULSE2);
++	writel(0, ep->elbi + ELBI_IRQ_TOE_EN_LEVEL);
++	writel(0, ep->elbi + ELBI_IRQ_EN_LEVEL);
++	writel(0, ep->elbi + ELBI_IRQ_EN_SPECIAL);
++
++	return 0;
++}
++
++static int exynos9820_pcie_msi_init(struct dw_pcie_rp *pp)
++{
++	/* legacy INTx only: keep the DWC iMSI-RX unused */
++	return 0;
++}
++
++static const struct dw_pcie_host_ops exynos9820_pcie_host_ops = {
++	.init = exynos9820_pcie_host_init,
++	.msi_init = exynos9820_pcie_msi_init,
++};
++
++static int exynos9820_pcie_start_link(struct dw_pcie *pci)
++{
++	struct exynos9820_pcie *ep = to_exynos9820_pcie(pci);
++
++	ex_pcs_rmw(ep, PCS_RX_ELECIDLE, PCS_IGNORE_ELECIDLE, 0);
++	writel(1, ep->elbi + ELBI_APP_LTSSM_ENABLE);
++	return 0;
++}
++
++static void exynos9820_pcie_stop_link(struct dw_pcie *pci)
++{
++	struct exynos9820_pcie *ep = to_exynos9820_pcie(pci);
++
++	writel(0, ep->elbi + ELBI_APP_LTSSM_ENABLE);
++}
++
++static bool exynos9820_pcie_link_up(struct dw_pcie *pci)
++{
++	struct exynos9820_pcie *ep = to_exynos9820_pcie(pci);
++	u32 st = readl(ep->elbi + ELBI_RDLH_LINKUP) & LTSSM_STATE_MASK;
++
++	/* vendor: L0 and the states around it count as up */
++	return st >= 0x0d && st <= 0x14;
++}
++
++static const struct dw_pcie_ops exynos9820_dw_pcie_ops = {
++	.link_up = exynos9820_pcie_link_up,
++	.start_link = exynos9820_pcie_start_link,
++	.stop_link = exynos9820_pcie_stop_link,
++};
++
++static int exynos9820_pcie_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct exynos9820_pcie *ep;
++	int irq, ret;
++
++	ep = devm_kzalloc(dev, sizeof(*ep), GFP_KERNEL);
++	if (!ep)
++		return -ENOMEM;
++
++	ep->pci.dev = dev;
++	ep->pci.ops = &exynos9820_dw_pcie_ops;
++	ep->pci.pp.ops = &exynos9820_pcie_host_ops;
++	platform_set_drvdata(pdev, ep);
++
++	ep->elbi = devm_platform_ioremap_resource_byname(pdev, "elbi");
++	if (IS_ERR(ep->elbi))
++		return PTR_ERR(ep->elbi);
++	ep->phy = devm_platform_ioremap_resource_byname(pdev, "phy");
++	if (IS_ERR(ep->phy))
++		return PTR_ERR(ep->phy);
++	ep->pcs = devm_platform_ioremap_resource_byname(pdev, "pcs");
++	if (IS_ERR(ep->pcs))
++		return PTR_ERR(ep->pcs);
++
++	ep->pmu = syscon_regmap_lookup_by_phandle(dev->of_node,
++						  "samsung,pmu-syscon");
++	if (IS_ERR(ep->pmu))
++		return dev_err_probe(dev, PTR_ERR(ep->pmu), "no PMU\n");
++	ep->sysreg = syscon_regmap_lookup_by_phandle_args(dev->of_node,
++							  "samsung,sysreg", 1,
++							  &ep->sysreg_off);
++	if (IS_ERR(ep->sysreg))
++		return dev_err_probe(dev, PTR_ERR(ep->sysreg), "no sysreg\n");
++
++	ep->num_clks = devm_clk_bulk_get_all(dev, &ep->clks);
++	if (ep->num_clks < 0)
++		return dev_err_probe(dev, ep->num_clks, "clocks\n");
++
++	/* PERST# held asserted until the PHY is up */
++	ep->perst = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(ep->perst))
++		return dev_err_probe(dev, PTR_ERR(ep->perst), "reset gpio\n");
++
++	ep->vpcie = devm_regulator_get_optional(dev, "vpcie3v3");
++	if (IS_ERR(ep->vpcie)) {
++		if (PTR_ERR(ep->vpcie) != -ENODEV)
++			return PTR_ERR(ep->vpcie);
++		ep->vpcie = NULL;
++	}
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	if (ep->vpcie) {
++		ret = regulator_enable(ep->vpcie);
++		if (ret)
++			return dev_err_probe(dev, ret, "vpcie3v3\n");
++	}
++
++	/* every register access below needs these: never touch a gated block */
++	ret = clk_bulk_prepare_enable(ep->num_clks, ep->clks);
++	if (ret)
++		goto err_reg;
++
++	ret = devm_request_irq(dev, irq, exynos9820_pcie_irq, IRQF_SHARED,
++			       "exynos9820-pcie", ep);
++	if (ret)
++		goto err_clk;
++
++	ret = dw_pcie_host_init(&ep->pci.pp);
++	if (ret)
++		goto err_clk;
++
++	return 0;
++
++err_clk:
++	gpiod_set_value_cansleep(ep->perst, 1);
++	clk_bulk_disable_unprepare(ep->num_clks, ep->clks);
++err_reg:
++	if (ep->vpcie)
++		regulator_disable(ep->vpcie);
++	return ret;
++}
++
++static void exynos9820_pcie_remove(struct platform_device *pdev)
++{
++	struct exynos9820_pcie *ep = platform_get_drvdata(pdev);
++
++	dw_pcie_host_deinit(&ep->pci.pp);
++	writel(0, ep->elbi + ELBI_IRQ_EN_PULSE);
++	gpiod_set_value_cansleep(ep->perst, 1);
++	regmap_update_bits(ep->pmu, PMU_PCIE_PHY_CONTROL, BIT(0), 0);
++	clk_bulk_disable_unprepare(ep->num_clks, ep->clks);
++	if (ep->vpcie)
++		regulator_disable(ep->vpcie);
++}
++
++static const struct of_device_id exynos9820_pcie_of_match[] = {
++	{ .compatible = "samsung,exynos9820-pcie" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, exynos9820_pcie_of_match);
++
++static struct platform_driver exynos9820_pcie_driver = {
++	.probe = exynos9820_pcie_probe,
++	.remove = exynos9820_pcie_remove,
++	.driver = {
++		.name = "exynos9820-pcie",
++		.of_match_table = exynos9820_pcie_of_match,
++	},
++};
++module_platform_driver(exynos9820_pcie_driver);
++
++MODULE_DESCRIPTION("Exynos9820 PCIe host (Wi-Fi channel)");
++MODULE_LICENSE("GPL");

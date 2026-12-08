@@ -581,7 +581,7 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
   d2s: BT_EN gpa0-6, BT_WAKE gpg2-0, HOST_WAKE gpa2-3 (stock; the S10+ uses gpm8-0 for EN).
 - hci_bcm: + "brcm,bcm4375-bt". btbcm names it BCM4362A2 (subver table) and falls back to
   brcm/BCM.hcd. Firmware: SEMCO "sem" module (cid semco_sem_e43_cs53) ->
-  bcm4375B1_semco_sem.hcd, not redistributable: dev/install-bt-firmware.sh copies it from
+  bcm4375B1_semco_sem.hcd, not redistributable: dev/install-bcm4375-firmware.sh copies it from
   private/recon/fw. Log: "BCM4375B1 Davinci SEMCO BT EPA E43 Ant0 [Baseline: 0171]".
 - bluez + bluez-utils, bluetooth.service enabled; a scan finds nearby devices.
 - TODO: the controller runs on the chip default address 43:75:B1:00:1F:AC; the real one is
@@ -591,4 +591,29 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
 
 - The Note10+ motor is a Cirrus CS40L25 at I2C 0x40 (stock cirrus,cs40l25a), not the
   MAX77705 haptic of the S10. Motor boost enable gpg1-7.
+
+## Wi-Fi: BCM4375 over PCIe (2026-12-08): FLASHED, scans on 2.4 + 5 GHz
+
+- New host glue drivers/pci/controller/dwc/pcie-exynos9820.c (module pcie_exynos9820):
+  GEN2 x1 channel 0 in BLK_FSYS1 (stock pcie0@13ED0000, vendor "samsung,exynos-pcie" v0).
+  ELBI 0x13ed0000, PHY 0x13ef0000, PCS 0x13ee0000, DBI 0x13f00000, config 0x14ffe000, MEM
+  0x14000000 (16 MB), SPI 253. SYSREG_FSYS1+0x1044, PMU 0x71c bit0 (PHY isolation).
+  PHY: vendor "26MHz gen2" CMN/TRSV tables (mout_fsys1_pcie_user is on oscclk), ELBI
+  PCS/MAC/PHY resets, CDR reset. Link: Gen1 x1 like stock (max-link-speed 1).
+  PERST gpf2-2, CLKREQ gpf2-0 fn2; WL_REG_ON gpg0-5 as the vpcie3v3 regulator (200 ms).
+  Legacy INTx only: the ELBI handler acks PULSE/LEVEL/SPECIAL on the shared SPI and the
+  brcmfmac handler on the same line does the work (the vendor never enabled MSI for 4375).
+  ASPM is not advertised by the RC (no L1SS "IA" sequencer port yet).
+  Gotchas hit: ranges needs a 1-cell parent address on our soc bus; the DWC core maps
+  "elbi" itself unless pci->elbi_base is set first.
+- brcmfmac: + BCM4375 (chip 0x4375, PCIe 0x4475), TCM base 0x170000 (DHD uses the 4369 base),
+  WCC_SEED random seed. Samsung DHD firmware 18.41.117 boots as is.
+- Firmware (dev/install-bcm4375-firmware.sh, from private/recon/fw): bcmdhd_sta.bin_b1,
+  nvram.txt_CS01_semco_b1 (header = stock Nv_info "SWB-E43 R03 SEMCO ... D2X-EUR"),
+  bcmdhd_clm.blob, as brcmfmac4375-pcie.{bin,txt,clm_blob}.
+- Userspace: iwd (EnableNetworkConfiguration, own DHCP); needs CRYPTO_USER_API_HASH/
+  SKCIPHER and KEY_DH_OPERATIONS. iwd keeps the kernel name: wlan0.
+  Connect: iwctl station wlan0 connect <SSID>.
+- TODO: throughput/stability test on a real AP; L1SS/IA power saving; suspend; the
+  WLAN host-wake gpa0-7 is unused.
 

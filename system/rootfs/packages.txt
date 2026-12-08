@@ -14,6 +14,8 @@ gcc
 glmark2
 grim
 inter-font
+iw
+iwd
 librsvg
 linux-aarch64
 linux-firmware
