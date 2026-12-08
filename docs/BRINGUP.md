@@ -566,3 +566,29 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
   /proc/dynamic_debug/control (also phy-exynos9825-usbdrd.c, usb/core/hub.c).
 - Config: TYPEC=y, TYPEC_MAX77705=y, USB_UAS=m, EXFAT_FS=m, NTFS3_FS=m, ISO9660_FS=m, UDF_FS=m (USB Ethernet
   RTL8152/AX88179/CDC ether/NCM were modules already).
+- PARKED (2026-12-08): USB 3 sticks still fail the same way (private/logs/usb-host-dbg3.txt).
+  Not tried yet: a USB 2-only device; snps,dis_u2_susphy_quirk; a real USBDP combo PHY init.
+- NBD: back to built-in (the boot menu's "Start from PC" needs /dev/nbd0 in the initramfs),
+  one device via nbd.nbds_max=1 in the d2s bootargs.
+
+## Bluetooth: BCM4375 on UART_BT (2026-12-08): FLASHED, works
+
+- New CMU_PERIC1 (clk-exynos9820.c, vendor cmucal-sfr.c offsets): UART_BT mux/div/gates and
+  the block's bus gates (critical); the UART_BT reset-sync gate is critical too (no
+  clk_ignore_unused on our cmdline).
+- dts: SYSREG_PERIC1 0x10820000, USI UART_BT at 0x108400c0 (SW_CONF +0x1000, stock alias
+  usi_uart_bt), serial_1 0x10840000 (exynos8895-uart, SPI 408), pins gpq0-0..3 fn 2 pull-up.
+  d2s: BT_EN gpa0-6, BT_WAKE gpg2-0, HOST_WAKE gpa2-3 (stock; the S10+ uses gpm8-0 for EN).
+- hci_bcm: + "brcm,bcm4375-bt". btbcm names it BCM4362A2 (subver table) and falls back to
+  brcm/BCM.hcd. Firmware: SEMCO "sem" module (cid semco_sem_e43_cs53) ->
+  bcm4375B1_semco_sem.hcd, not redistributable: dev/install-bt-firmware.sh copies it from
+  private/recon/fw. Log: "BCM4375B1 Davinci SEMCO BT EPA E43 Ant0 [Baseline: 0171]".
+- bluez + bluez-utils, bluetooth.service enabled; a scan finds nearby devices.
+- TODO: the controller runs on the chip default address 43:75:B1:00:1F:AC; the real one is
+  in EFS (read only, never write).
+
+## Haptics: not started
+
+- The Note10+ motor is a Cirrus CS40L25 at I2C 0x40 (stock cirrus,cs40l25a), not the
+  MAX77705 haptic of the S10. Motor boost enable gpg1-7.
+

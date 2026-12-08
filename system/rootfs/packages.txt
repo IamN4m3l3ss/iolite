@@ -1,5 +1,9 @@
+# Packages installed on top of the Arch Linux ARM base (pacman -Qqe on the phone).
+# Reinstall: pacman -S --needed - < packages.txt (after stripping comments)
 archlinuxarm-keyring
 base
+bluez
+bluez-utils
 btrfs-progs
 clang
 dhcpcd
@@ -19,16 +23,14 @@ mesa
 mesa-utils
 meson
 nano
-netctl
 net-tools
+netctl
 ninja
 openssh
-# Packages installed on top of the Arch Linux ARM base (pacman -Qqe on the phone).
 pkgconf
 python
 python-pillow
 quickshell
-# Reinstall: pacman -S --needed - < packages.txt (after stripping comments)
 rust
 scenefx
 strace

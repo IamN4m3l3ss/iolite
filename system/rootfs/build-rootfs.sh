@@ -44,6 +44,9 @@ install -m 600 "$PUBKEY" "$STAGE/root/.ssh/authorized_keys"
 cp -r --no-preserve=ownership "$OVERLAY/." "$GEN/." "$STAGE/"
 mkdir -p "$STAGE/etc/systemd/system/multi-user.target.wants"
 ln -sf /etc/systemd/system/iolite-screen.service "$STAGE/etc/systemd/system/multi-user.target.wants/iolite-screen.service"
+mkdir -p "$STAGE/etc/systemd/system/bluetooth.target.wants"
+ln -sf /usr/lib/systemd/system/bluetooth.service "$STAGE/etc/systemd/system/bluetooth.target.wants/bluetooth.service"
+ln -sf /usr/lib/systemd/system/bluetooth.service "$STAGE/etc/systemd/system/dbus-org.bluez.service"
 
 # No fstab entries: root is mounted by the initramfs over NBD.
 printf "# root is mounted by the d2s initramfs (UFS userdata, or /dev/nbd0 from the PC)\n" > "$STAGE/etc/fstab"

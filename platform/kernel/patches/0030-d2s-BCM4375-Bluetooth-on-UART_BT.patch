@@ -1,0 +1,339 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Tue, 8 Dec 2026 16:47:30 +0100
+Subject: [PATCH 30/31] d2s: BCM4375 Bluetooth on UART_BT
+
+- clk: exynos9820: CMU_PERIC1 with the UART_BT path and bus gates
+  (vendor cmucal-sfr.c offsets)
+- dts: SYSREG_PERIC1, USI UART_BT + serial_1, gpq0 UART pins; d2s
+  Bluetooth node with the stock BT_EN/BT_WAKE/HOST_WAKE GPIOs
+- hci_bcm: brcm,bcm4375-bt
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts |  43 +++++++
+ .../boot/dts/exynos/exynos9825-pinctrl.dtsi   |   7 +
+ arch/arm64/boot/dts/exynos/exynos9825.dtsi    |  49 +++++++
+ drivers/bluetooth/hci_bcm.c                   |   1 +
+ drivers/clk/samsung/clk-exynos9820.c          | 121 ++++++++++++++++++
+ include/dt-bindings/clock/exynos9820.h        |  18 +++
+ 6 files changed, 239 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index a55ead85e..7db8ad5b9 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -357,7 +357,50 @@ usbdrd_dwc3_hs: endpoint {
+ 	};
+ };
+ 
++/*
++ * BCM4375 Bluetooth on UART_BT (stock: BT_EN gpa0-6, BT_WAKE gpg2-0,
++ * BT_HOST_WAKE gpa2-3). SEMCO module (cid semco_sem_e43_cs53): firmware
++ * bcm4375B1_semco_sem.hcd.
++ */
++&usi_uart_bt {
++	status = "okay";
++};
++
++&serial_1 {
++	status = "okay";
++
++	bluetooth {
++		compatible = "brcm,bcm4375-bt";
++		pinctrl-names = "default";
++		pinctrl-0 = <&bt_en &bt_btwake &bt_hostwake>;
++		shutdown-gpios = <&gpa0 6 GPIO_ACTIVE_HIGH>;
++		device-wakeup-gpios = <&gpg2 0 GPIO_ACTIVE_HIGH>;
++		host-wakeup-gpios = <&gpa2 3 GPIO_ACTIVE_HIGH>;
++		max-speed = <3000000>;
++	};
++};
++
++&pinctrl_peric0 {
++	bt_btwake: bt-btwake-pins {
++		samsung,pins = "gpg2-0";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++	};
++};
++
+ &pinctrl_alive {
++	bt_en: bt-en-pins {
++		samsung,pins = "gpa0-6";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++	};
++
++	bt_hostwake: bt-hostwake-pins {
++		samsung,pins = "gpa2-3";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
++	};
++
+ 	pmic_int: pmic-int-pins {
+ 		samsung,pins = "gpa1-6";
+ 		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-pinctrl.dtsi b/arch/arm64/boot/dts/exynos/exynos9825-pinctrl.dtsi
+index 3b02ab32f..ac8d3dfc3 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-pinctrl.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos9825-pinctrl.dtsi
+@@ -94,6 +94,13 @@ etc0: etc0-gpio-bank {
+ 		gpio-controller;
+ 		#gpio-cells = <2>;
+ 	};
++
++	/* UART_BT: RXD, TXD, CTS, RTS (stock uart1_bus_single) */
++	uart1_bus: uart1-bus-pins {
++		samsung,pins = "gpq0-3", "gpq0-2", "gpq0-1", "gpq0-0";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
++	};
+ };
+ 
+ &pinctrl_aud {
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825.dtsi b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+index 88571c8ed..c23c65e80 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos9825.dtsi
+@@ -32,6 +32,7 @@ aliases {
+ 		pinctrl6 = &pinctrl_peric1;
+ 		pinctrl7 = &pinctrl_vts;
+ 		serial0 = &serial_0;
++		serial1 = &serial_1;
+ 	};
+ 
+ 	cpus {
+@@ -949,6 +950,54 @@ pinctrl_aud: pinctrl@18c60000 {
+ 			reg = <0x18c60000 0x1000>;
+ 		};
+ 
++		cmu_peric1: clock-controller@10800000 {
++			compatible = "samsung,exynos9820-cmu-peric1";
++			reg = <0x10800000 0x8000>;
++			#clock-cells = <1>;
++
++			clocks = <&oscclk>,
++				 <&cmu_top CLK_DOUT_CMU_PERIC1_BUS>,
++				 <&cmu_top CLK_DOUT_CMU_PERIC1_IP>;
++			clock-names = "oscclk", "bus", "ip";
++		};
++
++		sysreg_peric1: syscon@10820000 {
++			compatible = "samsung,exynos9825-peric1-sysreg", "syscon";
++			reg = <0x10820000 0x10000>;
++		};
++
++		/*
++		 * UART_BT (stock alias usi_uart_bt, SW_CONF at SYSREG_PERIC1
++		 * +0x1000): the Bluetooth half of the BCM4375.
++		 */
++		usi_uart_bt: usi@108400c0 {
++			compatible = "samsung,exynos850-usi";
++			reg = <0x108400c0 0x20>;
++			samsung,sysreg = <&sysreg_peric1 0x1000>;
++			samsung,mode = <USI_MODE_UART>;
++			samsung,clkreq-on;
++			#address-cells = <1>;
++			#size-cells = <1>;
++			ranges;
++			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_UART_BT_PCLK>,
++				 <&cmu_peric1 CLK_GOUT_PERIC1_UART_BT_IPCLK>;
++			clock-names = "pclk", "ipclk";
++			status = "disabled";
++
++			serial_1: serial@10840000 {
++				compatible = "samsung,exynos8895-uart";
++				reg = <0x10840000 0xc0>;
++				interrupts = <GIC_SPI 408 IRQ_TYPE_LEVEL_HIGH>;
++				clocks = <&cmu_peric1 CLK_GOUT_PERIC1_UART_BT_PCLK>,
++					 <&cmu_peric1 CLK_GOUT_PERIC1_UART_BT_IPCLK>;
++				clock-names = "uart", "clk_uart_baud0";
++				pinctrl-names = "default";
++				pinctrl-0 = <&uart1_bus>;
++				samsung,uart-fifosize = <256>;
++				status = "disabled";
++			};
++		};
++
+ 		pinctrl_peric1: pinctrl@10830000 {
+ 			compatible = "samsung,exynos9820-pinctrl";
+ 			reg = <0x10830000 0x1000>;
+diff --git a/drivers/bluetooth/hci_bcm.c b/drivers/bluetooth/hci_bcm.c
+index 1a4fc3882..f870fde72 100644
+--- a/drivers/bluetooth/hci_bcm.c
++++ b/drivers/bluetooth/hci_bcm.c
+@@ -1586,6 +1586,7 @@ static const struct of_device_id bcm_bluetooth_of_match[] = {
+ 	{ .compatible = "brcm,bcm4330-bt" },
+ 	{ .compatible = "brcm,bcm4334-bt" },
+ 	{ .compatible = "brcm,bcm4345c5" },
++	{ .compatible = "brcm,bcm4375-bt" },
+ 	{ .compatible = "brcm,bcm43430a0-bt" },
+ 	{ .compatible = "brcm,bcm43430a1-bt" },
+ 	{ .compatible = "brcm,bcm43438-bt", .data = &bcm43438_device_data },
+diff --git a/drivers/clk/samsung/clk-exynos9820.c b/drivers/clk/samsung/clk-exynos9820.c
+index fc373980c..d76f60587 100644
+--- a/drivers/clk/samsung/clk-exynos9820.c
++++ b/drivers/clk/samsung/clk-exynos9820.c
+@@ -1499,6 +1499,124 @@ static const struct samsung_gate_clock apm_gate_clks[] __initconst = {
+ 	     CLK_IS_CRITICAL, 0),
+ };
+ 
++/*
++ * Register offsets for CMU_PERIC1 (0x10800000), vendor cmucal-sfr.c.
++ * Only the UART_BT (Bluetooth) path and the block's bus gates.
++ */
++#define PLL_CON0_MUX_CLKCMU_PERIC1_BUS_USER					0x0100
++#define PLL_CON0_MUX_CLKCMU_PERIC1_UART_BT_USER					0x01c0
++#define CLK_CON_DIV_DIV_CLK_PERIC1_UART_BT					0x1814
++#define CLK_CON_GAT_CLK_BLK_PERIC1_UID_PERIC1_CMU_PERIC1_IPCLKPORT_PCLK		0x2004
++#define CLK_CON_GAT_CLK_BLK_PERIC1_UID_RSTNSYNC_CLK_PERIC1_UART_BT_IPCLKPORT_CLK	0x2020
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_AXI2APB_PERIC1P0_IPCLKPORT_ACLK		0x2024
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_AXI2APB_PERIC1P1_IPCLKPORT_ACLK		0x2028
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_D_TZPC_PERIC1_IPCLKPORT_PCLK		0x202c
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_GPIO_PERIC1_IPCLKPORT_PCLK		0x2030
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_LHM_AXI_P_PERIC1_IPCLKPORT_I_CLK	0x205c
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_RSTNSYNC_CLK_PERIC1_BUSP_IPCLKPORT_CLK	0x2060
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_SYSREG_PERIC1_IPCLKPORT_PCLK		0x2094
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_UART_BT_IPCLKPORT_IPCLK			0x2098
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_UART_BT_IPCLKPORT_PCLK			0x209c
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_XIU_P_PERIC1_IPCLKPORT_ACLK		0x2120
++
++static const unsigned long peric1_clk_regs[] __initconst = {
++	PLL_CON0_MUX_CLKCMU_PERIC1_BUS_USER,
++	PLL_CON0_MUX_CLKCMU_PERIC1_UART_BT_USER,
++	CLK_CON_DIV_DIV_CLK_PERIC1_UART_BT,
++	CLK_CON_GAT_CLK_BLK_PERIC1_UID_PERIC1_CMU_PERIC1_IPCLKPORT_PCLK,
++	CLK_CON_GAT_CLK_BLK_PERIC1_UID_RSTNSYNC_CLK_PERIC1_UART_BT_IPCLKPORT_CLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_AXI2APB_PERIC1P0_IPCLKPORT_ACLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_AXI2APB_PERIC1P1_IPCLKPORT_ACLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_D_TZPC_PERIC1_IPCLKPORT_PCLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_GPIO_PERIC1_IPCLKPORT_PCLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_LHM_AXI_P_PERIC1_IPCLKPORT_I_CLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_RSTNSYNC_CLK_PERIC1_BUSP_IPCLKPORT_CLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_SYSREG_PERIC1_IPCLKPORT_PCLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_UART_BT_IPCLKPORT_IPCLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_UART_BT_IPCLKPORT_PCLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_XIU_P_PERIC1_IPCLKPORT_ACLK,
++};
++
++PNAME(mout_peric1_bus_user_p) = { "oscclk", "dout_cmu_peric1_bus" };
++PNAME(mout_peric1_uart_bt_user_p) = { "oscclk", "dout_cmu_peric1_ip" };
++
++static const struct samsung_mux_clock peric1_mux_clks[] __initconst = {
++	MUX(CLK_MOUT_PERIC1_BUS_USER, "mout_peric1_bus_user",
++	    mout_peric1_bus_user_p, PLL_CON0_MUX_CLKCMU_PERIC1_BUS_USER, 4, 1),
++	MUX(CLK_MOUT_PERIC1_UART_BT_USER, "mout_peric1_uart_bt_user",
++	    mout_peric1_uart_bt_user_p, PLL_CON0_MUX_CLKCMU_PERIC1_UART_BT_USER,
++	    4, 1),
++};
++
++static const struct samsung_div_clock peric1_div_clks[] __initconst = {
++	DIV(CLK_DOUT_PERIC1_UART_BT, "dout_peric1_uart_bt",
++	    "mout_peric1_uart_bt_user", CLK_CON_DIV_DIV_CLK_PERIC1_UART_BT, 0, 4),
++};
++
++static const struct samsung_gate_clock peric1_gate_clks[] __initconst = {
++	GATE(CLK_GOUT_PERIC1_CMU_PCLK, "gout_peric1_cmu_pclk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_CLK_BLK_PERIC1_UID_PERIC1_CMU_PERIC1_IPCLKPORT_PCLK,
++	     21, CLK_IS_CRITICAL, 0),
++	GATE(CLK_GOUT_PERIC1_AXI2APB_P0_ACLK, "gout_peric1_axi2apb_p0_aclk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_AXI2APB_PERIC1P0_IPCLKPORT_ACLK,
++	     21, CLK_IS_CRITICAL, 0),
++	GATE(CLK_GOUT_PERIC1_AXI2APB_P1_ACLK, "gout_peric1_axi2apb_p1_aclk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_AXI2APB_PERIC1P1_IPCLKPORT_ACLK,
++	     21, CLK_IS_CRITICAL, 0),
++	GATE(CLK_GOUT_PERIC1_D_TZPC_PCLK, "gout_peric1_d_tzpc_pclk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_D_TZPC_PERIC1_IPCLKPORT_PCLK,
++	     21, CLK_IS_CRITICAL, 0),
++	GATE(CLK_GOUT_PERIC1_GPIO_PCLK, "gout_peric1_gpio_pclk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_GPIO_PERIC1_IPCLKPORT_PCLK,
++	     21, CLK_IS_CRITICAL, 0),
++	GATE(CLK_GOUT_PERIC1_LHM_AXI_P_CLK, "gout_peric1_lhm_axi_p_clk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_LHM_AXI_P_PERIC1_IPCLKPORT_I_CLK,
++	     21, CLK_IS_CRITICAL, 0),
++	GATE(CLK_GOUT_PERIC1_BUSP_CLK, "gout_peric1_busp_clk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_RSTNSYNC_CLK_PERIC1_BUSP_IPCLKPORT_CLK,
++	     21, CLK_IS_CRITICAL, 0),
++	GATE(CLK_GOUT_PERIC1_SYSREG_PCLK, "gout_peric1_sysreg_pclk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_SYSREG_PERIC1_IPCLKPORT_PCLK,
++	     21, CLK_IS_CRITICAL, 0),
++	GATE(CLK_GOUT_PERIC1_XIU_P_ACLK, "gout_peric1_xiu_p_aclk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_XIU_P_PERIC1_IPCLKPORT_ACLK,
++	     21, CLK_IS_CRITICAL, 0),
++	GATE(CLK_GOUT_PERIC1_UART_BT_CLK, "gout_peric1_uart_bt_clk",
++	     "dout_peric1_uart_bt",
++	     CLK_CON_GAT_CLK_BLK_PERIC1_UID_RSTNSYNC_CLK_PERIC1_UART_BT_IPCLKPORT_CLK,
++	     21, CLK_SET_RATE_PARENT | CLK_IS_CRITICAL, 0),
++	GATE(CLK_GOUT_PERIC1_UART_BT_IPCLK, "gout_peric1_uart_bt_ipclk",
++	     "dout_peric1_uart_bt",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_UART_BT_IPCLKPORT_IPCLK,
++	     21, CLK_SET_RATE_PARENT, 0),
++	GATE(CLK_GOUT_PERIC1_UART_BT_PCLK, "gout_peric1_uart_bt_pclk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_UART_BT_IPCLKPORT_PCLK,
++	     21, 0, 0),
++};
++
++static const struct samsung_cmu_info peric1_cmu_info __initconst = {
++	.mux_clks		= peric1_mux_clks,
++	.nr_mux_clks		= ARRAY_SIZE(peric1_mux_clks),
++	.div_clks		= peric1_div_clks,
++	.nr_div_clks		= ARRAY_SIZE(peric1_div_clks),
++	.gate_clks		= peric1_gate_clks,
++	.nr_gate_clks		= ARRAY_SIZE(peric1_gate_clks),
++	.nr_clk_ids		= CLK_NR_PERIC1,
++	.clk_regs		= peric1_clk_regs,
++	.nr_clk_regs		= ARRAY_SIZE(peric1_clk_regs),
++	.clk_name		= "bus",
++};
++
+ static const struct samsung_cmu_info apm_cmu_info __initconst = {
+ 	.mux_clks		= apm_mux_clks,
+ 	.nr_mux_clks		= ARRAY_SIZE(apm_mux_clks),
+@@ -2490,6 +2608,9 @@ static const struct of_device_id exynos9820_cmu_of_match[] = {
+ 	}, {
+ 		.compatible = "samsung,exynos9820-cmu-peric0",
+ 		.data = &peric0_cmu_info,
++	}, {
++		.compatible = "samsung,exynos9820-cmu-peric1",
++		.data = &peric1_cmu_info,
+ 	}, {
+ 		.compatible = "samsung,exynos9820-cmu-fsys0a",
+ 		.data = &fsys0a_cmu_info,
+diff --git a/include/dt-bindings/clock/exynos9820.h b/include/dt-bindings/clock/exynos9820.h
+index 5f8d45a01..fe28c7896 100644
+--- a/include/dt-bindings/clock/exynos9820.h
++++ b/include/dt-bindings/clock/exynos9820.h
+@@ -433,4 +433,22 @@
+ #define CLK_GOUT_CMU_VRA2_STR		179
+ #define CLK_NR_TOP			180
+ 
++/* CMU_PERIC1: only the UART_BT path and the block's bus gates so far */
++#define CLK_MOUT_PERIC1_BUS_USER		1
++#define CLK_MOUT_PERIC1_UART_BT_USER		2
++#define CLK_DOUT_PERIC1_UART_BT			3
++#define CLK_GOUT_PERIC1_CMU_PCLK		4
++#define CLK_GOUT_PERIC1_AXI2APB_P0_ACLK		5
++#define CLK_GOUT_PERIC1_AXI2APB_P1_ACLK		6
++#define CLK_GOUT_PERIC1_D_TZPC_PCLK		7
++#define CLK_GOUT_PERIC1_GPIO_PCLK		8
++#define CLK_GOUT_PERIC1_LHM_AXI_P_CLK		9
++#define CLK_GOUT_PERIC1_BUSP_CLK		10
++#define CLK_GOUT_PERIC1_SYSREG_PCLK		11
++#define CLK_GOUT_PERIC1_XIU_P_ACLK		12
++#define CLK_GOUT_PERIC1_UART_BT_CLK		13
++#define CLK_GOUT_PERIC1_UART_BT_IPCLK		14
++#define CLK_GOUT_PERIC1_UART_BT_PCLK		15
++#define CLK_NR_PERIC1				16
++
+ #endif /* _DT_BINDINGS_CLOCK_EXYNOS_9820_H */

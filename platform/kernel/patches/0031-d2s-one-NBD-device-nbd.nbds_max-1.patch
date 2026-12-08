@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Tue, 8 Dec 2026 16:51:22 +0100
+Subject: [PATCH 31/31] d2s: one NBD device (nbd.nbds_max=1)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index 7db8ad5b9..843cb3bbe 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -21,7 +21,7 @@ chosen {
+ 		 * initramfs. panic=0 and d2s_wdt=0 make any failure a frozen
+ 		 * screen we can photograph instead of a silent reset.
+ 		 */
+-		bootargs = "earlycon=exynos4210,0x10440000 console=ttySAC0,115200 fbcon=map:1 rdinit=/init loglevel=4 scsi_mod.scan=manual panic=0 d2s_wdt=0 nokaslr log_buf_len=4M ufshcd_core.d2s_rw_window=2412544,122543104";
++		bootargs = "earlycon=exynos4210,0x10440000 console=ttySAC0,115200 fbcon=map:1 rdinit=/init loglevel=4 scsi_mod.scan=manual panic=0 d2s_wdt=0 nokaslr log_buf_len=4M nbd.nbds_max=1 ufshcd_core.d2s_rw_window=2412544,122543104";
+ 	};
+ 
+ 	memory@80000000 {
