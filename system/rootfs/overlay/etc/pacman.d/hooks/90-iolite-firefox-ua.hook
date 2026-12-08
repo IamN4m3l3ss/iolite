@@ -1,0 +1,14 @@
+# mobile-config-firefox gives Google Search the Firefox-for-Android user
+# agent, but its rule reads "(wwww.)?google.com", so www.google.com gets the
+# default "X11; Linux x86_64; Mobile" agent and Google answers with "update
+# your browser". Fix the rule after every install/upgrade of the package.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = mobile-config-firefox
+
+[Action]
+Description = iolite: fixing mobile-config-firefox's Google Search user agent
+When = PostTransaction
+Exec = /usr/local/lib/iolite/fix-firefox-ua

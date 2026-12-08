@@ -650,3 +650,14 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
   the next exit). Blur regions only really render since this fix.
 - `desktop/tools/iolite-touch.c`: uinput touchscreen for injecting
   tap/swipe/hold in panel pixels (`cc -O2 -o /usr/local/bin/iolite-touch`).
+
+## Firefox: Google "update your browser" (2026-12-08)
+
+mobile-config-firefox (postmarketOS) sets the user agent to
+`X11; Linux x86_64; Mobile; rv:N` and swaps in Firefox-for-Android for some
+sites from `/usr/lib/firefox/mobile-config-autoconfig.js`. Its Google Search
+rule reads `(wwww.)?google.com` (four w), so www.google.com got the hybrid
+agent, which Google Search answers with "Update je browser / wordt niet meer
+ondersteund". `/etc/pacman.d/hooks/90-iolite-firefox-ua.hook` runs
+`/usr/local/lib/iolite/fix-firefox-ua` after every install/upgrade of the
+package: www.google.<any tld> gets the Android agent, except `/maps`.
