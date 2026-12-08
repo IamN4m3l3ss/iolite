@@ -399,7 +399,7 @@ Item {
             }
         }
 
-        footer: Item { width: 1; height: 100 }      // clear of the floating nav bar
+        footer: Item { width: 1; height: Theme.s6 }
 
         Text {
             anchors.centerIn: parent

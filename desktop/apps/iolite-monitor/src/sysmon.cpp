@@ -8,6 +8,11 @@
 #include <QHash>
 #include <QRegularExpression>
 #include <QTextStream>
+#include <QProcess>
+#include <algorithm>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 
@@ -368,47 +373,18 @@ void SysSampler::sampleGpu(double dt)
 
 void SysSampler::sampleIo(double dt)
 {
-    // network: the interface that has moved the most data (usb0 today, wlan later)
-    QString best;
-    unsigned long long bestRx = 0, bestTx = 0, bestSum = 0;
-    const QStringList lines = QString::fromUtf8(readAll("/proc/net/dev")).split('\n');
-    for (const QString &l : lines.mid(2)) {
-        const QString name = l.section(':', 0, 0).trimmed();
-        const QStringList f = l.section(':', 1).split(' ', Qt::SkipEmptyParts);
-        if (name.isEmpty() || name == "lo" || f.size() < 9)
-            continue;
-        const unsigned long long rx = f[0].toULongLong(), tx = f[8].toULongLong();
-        if (best.isEmpty() || rx + tx > bestSum) {
-            best = name;
-            bestRx = rx;
-            bestTx = tx;
-            bestSum = rx + tx;
-        }
-    }
-    if (best != m_netIf) {
-        m_netIf = best;
-        m_rxBytes = bestRx;
-        m_txBytes = bestTx;
-        m_rxHist.clear();
-        m_txHist.clear();
-    }
-    if (dt > 0) {
-        m_netRx = (bestRx - m_rxBytes) / dt;
-        m_netTx = (bestTx - m_txBytes) / dt;
-        push(m_rxHist, m_netRx);
-        push(m_txHist, m_netTx);
-    }
-    m_rxBytes = bestRx;
-    m_txBytes = bestTx;
+    sampleNetwork(dt);
 
-    // storage: the whole UFS disk (sda), sectors are 512 bytes in diskstats
+    // storage: the internal UFS disk (sda), sectors are 512 bytes in diskstats
     unsigned long long rd = 0, wr = 0, ioMs = 0;
     const QStringList disks = QString::fromUtf8(readAll("/proc/diskstats")).split('\n');
+    sampleDrives(dt, disks);
     for (const QString &l : disks) {
         const QStringList f = l.split(' ', Qt::SkipEmptyParts);
         if (f.size() < 10)
             continue;
-        if (m_disk.isEmpty() && QRegularExpression("^(sd[a-z]|mmcblk\\d|nvme\\dn\\d)$").match(f[2]).hasMatch())
+        if (m_disk.isEmpty() && QRegularExpression("^(sd[a-z]|nvme\\dn\\d)$").match(f[2]).hasMatch()
+            && !QFileInfo("/sys/block/" + f[2] + "/device").canonicalFilePath().contains("/usb"))
             m_disk = f[2];
         if (f[2] == m_disk) {
             rd = f[5].toULongLong();
@@ -433,6 +409,187 @@ void SysSampler::sampleIo(double dt)
         m_rootTotal = double(st.f_blocks) * st.f_frsize;
         m_rootUsed = double(st.f_blocks - st.f_bfree) * st.f_frsize;
     }
+}
+
+static QHash<QString, QString> interfaceAddresses()
+{
+    QHash<QString, QString> ips;
+    struct ifaddrs *ifa = nullptr;
+    if (getifaddrs(&ifa) != 0)
+        return ips;
+    for (struct ifaddrs *i = ifa; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || ips.contains(i->ifa_name))
+            continue;
+        char buf[INET_ADDRSTRLEN];
+        if (inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in *>(i->ifa_addr)->sin_addr, buf, sizeof buf))
+            ips[i->ifa_name] = buf;
+    }
+    freeifaddrs(ifa);
+    return ips;
+}
+
+// `iw dev IF link`: SSID, band, signal and link rates (9 ms, no root needed)
+static QVariantMap wifiLink(const QString &ifname)
+{
+    QVariantMap w;
+    QProcess p;
+    p.start("iw", { "dev", ifname, "link" });
+    if (!p.waitForFinished(800))
+        return w;
+    const QStringList lines = QString::fromUtf8(p.readAllStandardOutput()).split('\n');
+    w["connected"] = !lines.isEmpty() && lines.first().startsWith("Connected");
+    for (const QString &raw : lines) {
+        const QString l = raw.trimmed();
+        const QString k = l.section(':', 0, 0), v = l.section(':', 1).trimmed();
+        if (k == "SSID")
+            w["ssid"] = v;
+        else if (k == "freq")
+            w["freq"] = v.toDouble();
+        else if (k == "signal")
+            w["signal"] = v.section(' ', 0, 0).toDouble();
+        else if (k == "rx bitrate")
+            w["rxBitrate"] = v.section(' ', 0, 0).toDouble();
+        else if (k == "tx bitrate")
+            w["txBitrate"] = v.section(' ', 0, 0).toDouble();
+    }
+    return w;
+}
+
+void SysSampler::sampleNetwork(double dt)
+{
+    const QHash<QString, QString> ips = interfaceAddresses();
+    const bool wifiRound = m_netRound++ % 3 == 0;    // iw every 3 s
+    QHash<QString, Net> seen;
+    m_netList.clear();
+    const QStringList lines = QString::fromUtf8(readAll("/proc/net/dev")).split('\n');
+    for (const QString &l : lines.mid(2)) {
+        const QString name = l.section(':', 0, 0).trimmed();
+        const QStringList f = l.section(':', 1).split(' ', Qt::SkipEmptyParts);
+        if (name.isEmpty() || name == "lo" || f.size() < 9)
+            continue;
+        const QString sys = "/sys/class/net/" + name;
+        const QString dev = QFileInfo(sys + "/device").canonicalFilePath();
+        const bool up = readLine(sys + "/operstate") == "up";
+        QString kind, label;
+        if (QFileInfo::exists(sys + "/wireless")) {
+            kind = "wifi"; label = "Wi-Fi";
+        } else if (dev.contains("/gadget")) {
+            kind = "usb-gadget"; label = "USB link";
+        } else if (dev.contains("/usb")) {
+            kind = "usb"; label = "USB Ethernet";
+        } else if (!dev.isEmpty()) {
+            kind = "ethernet"; label = "Ethernet";
+        } else {
+            if (!up)
+                continue;           // a virtual interface that is down: not interesting
+            kind = "virtual"; label = name;
+        }
+
+        const unsigned long long rx = f[0].toULongLong(), tx = f[8].toULongLong();
+        Net n = m_nets.value(name);
+        double rxRate = 0, txRate = 0;
+        if (dt > 0 && m_nets.contains(name) && rx >= n.rx && tx >= n.tx) {
+            rxRate = (rx - n.rx) / dt;
+            txRate = (tx - n.tx) / dt;
+            push(n.rxHist, rxRate);
+            push(n.txHist, txRate);
+        }
+        n.rx = rx;
+        n.tx = tx;
+        if (kind == "wifi" && (wifiRound || !m_nets.contains(name)))
+            n.wifi = up ? wifiLink(name) : QVariantMap { { "connected", false } };
+        seen[name] = n;
+
+        QVariantMap m = n.wifi;
+        m["name"] = name;
+        m["kind"] = kind;
+        m["label"] = label;
+        m["up"] = up;
+        m["ip"] = ips.value(name);
+        m["rx"] = rxRate;
+        m["tx"] = txRate;
+        m["rxHist"] = toList(n.rxHist);
+        m["txHist"] = toList(n.txHist);
+        m_netList.append(m);
+    }
+    m_nets = seen;
+    // Wi-Fi first, then wired/USB, virtual last
+    static const QStringList order = { "wifi", "ethernet", "usb", "usb-gadget", "virtual" };
+    std::stable_sort(m_netList.begin(), m_netList.end(), [](const QVariant &a, const QVariant &b) {
+        return order.indexOf(a.toMap().value("kind").toString()) < order.indexOf(b.toMap().value("kind").toString());
+    });
+}
+
+// Drives that come and go: USB mass storage and SD cards. Internal UFS
+// (and loop, zram, nbd, ...) is not listed.
+void SysSampler::sampleDrives(double dt, const QStringList &diskstats)
+{
+    QHash<QString, QStringList> mounts;            // disk -> mount points of it and its partitions
+    for (const QString &l : QString::fromUtf8(readAll("/proc/self/mounts")).split('\n')) {
+        const QString src = l.section(' ', 0, 0);
+        if (src.startsWith("/dev/"))
+            mounts[src.mid(5)].append(l.section(' ', 1, 1).replace("\\040", " "));
+    }
+    QHash<QString, Drive> seen;
+    m_driveList.clear();
+    for (const QString &l : diskstats) {
+        const QStringList f = l.split(' ', Qt::SkipEmptyParts);
+        if (f.size() < 10 || !QFileInfo::exists("/sys/block/" + f[2]))
+            continue;               // partitions are not in /sys/block
+        const QString dev = f[2], sys = "/sys/block/" + dev;
+        const QString path = QFileInfo(sys + "/device").canonicalFilePath();
+        const bool usb = path.contains("/usb"), sd = dev.startsWith("mmcblk") && !dev.contains("boot") && !dev.contains("rpmb");
+        const double size = readNumber(sys + "/size") * 512;
+        if ((!usb && !sd) || size <= 0)
+            continue;
+
+        Drive d = m_drives.value(dev);
+        const unsigned long long rd = f[5].toULongLong(), wr = f[9].toULongLong();
+        double rRate = 0, wRate = 0;
+        if (dt > 0 && m_drives.contains(dev) && rd >= d.rd && wr >= d.wr) {
+            rRate = (rd - d.rd) * 512.0 / dt;
+            wRate = (wr - d.wr) * 512.0 / dt;
+        }
+        d.rd = rd;
+        d.wr = wr;
+        if (dt > 0)
+            push(d.hist, rRate + wRate);
+        seen[dev] = d;
+
+        QStringList mp;
+        double used = 0, total = 0;
+        for (auto it = mounts.cbegin(); it != mounts.cend(); ++it) {
+            if (it.key() != dev && !(it.key().startsWith(dev) && it.key().size() > dev.size()))
+                continue;
+            for (const QString &m : it.value()) {
+                mp.append(m);
+                struct statvfs st;
+                if (statvfs(m.toLocal8Bit().constData(), &st) == 0) {
+                    total += double(st.f_blocks) * st.f_frsize;
+                    used += double(st.f_blocks - st.f_bfree) * st.f_frsize;
+                }
+            }
+        }
+        QString label = (readLine(sys + "/device/vendor") + " " + readLine(sys + "/device/model")).simplified();
+        if (sd)
+            label = readLine(sys + "/device/name").isEmpty() ? "microSD" : "microSD · " + readLine(sys + "/device/name");
+        if (label.isEmpty())
+            label = "USB drive";
+
+        QVariantMap m;
+        m["dev"] = dev;
+        m["label"] = label;
+        m["kind"] = sd ? "sd" : "usb";
+        m["size"] = size;
+        m["used"] = used;
+        m["total"] = total;
+        m["mounts"] = mp;
+        m["read"] = rRate;
+        m["write"] = wRate;
+        m["hist"] = toList(d.hist);
+        m_driveList.append(m);
+    }
+    m_drives = seen;
 }
 
 void SysSampler::sampleSensors()

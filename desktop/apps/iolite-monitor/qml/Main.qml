@@ -11,11 +11,13 @@ Window {
     title: "System Monitor"
 
     // 0 overview, 1 processes ("iolite-monitor --processes" opens the list)
-    property int page: Qt.application.arguments.indexOf("--processes") >= 0 ? 1 : 0
+    property alias page: pager.currentIndex
 
-    Binding { target: Processes; property: "active"; value: win.page === 1 }
+    // the process list samples while it is (partly) on screen
+    Binding { target: Processes; property: "active"; value: pager.position > 0.02 }
 
-    // start options (also for testing): --processes, --detail=cpu|gpu|..., --pin=PID
+    // start options (also for testing): --processes, --detail=cpu|gpu|..., --pin=PID,
+    // --autoscroll=1, --autoswipe=1, --gpulog=1
     function arg(name) {
         for (const a of Qt.application.arguments)
             if (a.startsWith("--" + name + "=")) return a.slice(name.length + 3)
@@ -41,6 +43,18 @@ Window {
         interval: 1000; repeat: true
         onTriggered: { console.info("frames", win.frames, "worst-gap-ms", win.worstGap); win.frames = 0; win.worstGap = 0 }
     }
+    // --autoswipe=1: switch tabs every 1.2 s and print the GPU load each
+    // second (measuring what a tab swipe costs); --gpulog=1 prints it alone
+    Timer {
+        running: win.arg("autoswipe") !== ""
+        interval: 1200; repeat: true
+        onTriggered: pager.show(1 - pager.currentIndex)
+    }
+    Timer {
+        running: win.arg("autoswipe") !== "" || win.arg("gpulog") !== ""
+        interval: 1000; repeat: true
+        onTriggered: console.info("gpu", Math.round(System.gpuBusy * 100), "cpu", Math.round(System.cpuUsage * 100))
+    }
     SequentialAnimation {
         running: win.arg("autoscroll") !== ""
         loops: Animation.Infinite
@@ -49,6 +63,10 @@ Window {
     }
 
     Component.onCompleted: {
+        if (Qt.application.arguments.indexOf("--processes") >= 0) {
+            pager.positionViewAtIndex(1, ListView.Beginning)
+            page = 1
+        }
         if (arg("autoscroll")) page = 1
         if (arg("detail")) perf.detail = arg("detail")
         if (arg("pin")) { page = 1; Processes.refresh(); procs.pin(parseInt(arg("pin"))) }
@@ -99,7 +117,7 @@ Window {
             Text {
                 width: parent.width
                 elide: Text.ElideRight
-                text: win.page === 1 ? "Processes" : (win.inDetail ? perf.detailTitle : "Performance")
+                text: win.inDetail ? perf.detailTitle : "System"
                 color: Theme.m3onSurface
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontDisplay - 4
@@ -109,9 +127,9 @@ Window {
             Text {
                 width: parent.width
                 elide: Text.ElideRight
-                text: win.page === 1 ? System.processCount + " processes"
-                      : win.inDetail ? perf.detailSubtitle
-                      : "up " + Math.floor(System.uptime / 3600) + " h " + Math.floor(System.uptime % 3600 / 60) + " min"
+                text: win.inDetail ? perf.detailSubtitle
+                      : "up " + Math.floor(System.uptime / 3600) + " h " + Math.floor(System.uptime % 3600 / 60) + " min  ·  "
+                        + System.processCount + " processes"
                 color: Theme.m3onSurfaceVariant
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
@@ -120,45 +138,47 @@ Window {
         }
     }
 
-    // ---- pages: they run under the floating nav bar ----
-    Item {
-        id: pages
+    // ---- tabs under the header; the pages follow the finger ----
+    NavPill {
+        id: tabs
+        x: Theme.pad
         anchors.top: header.bottom
-        anchors.topMargin: Theme.pad
+        anchors.topMargin: Theme.s4
+        width: parent.width - Theme.pad * 2
+        height: 48
+        tabs: [["monitoring", "Performance"], ["view_list", "Processes"]]
+        position: pager.position
+        onPicked: i => {
+            if (i === 0) perf.detail = ""
+            pager.show(i)
+        }
+    }
+
+    Pager {
+        id: pager
+        anchors.top: tabs.bottom
+        anchors.topMargin: Theme.s3
         anchors.bottom: parent.bottom
         width: parent.width
+        interactive: !win.inDetail
+        clip: true
 
-        Binding { target: System; property: "live"; value: perf.visible }
-        PerformancePage {
-            id: perf
-            width: parent.width
-            height: parent.height
-            x: win.page === 0 ? 0 : -32
-            opacity: win.page === 0 ? 1 : 0
-            visible: opacity > 0
-            Behavior on opacity { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
-            Behavior on x { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
-        }
+        PerformancePage { id: perf }
         ProcessesPage {
             id: procs
-            width: parent.width
-            height: parent.height
-            x: win.page === 1 ? 0 : 32
-            opacity: win.page === 1 ? 1 : 0
-            visible: opacity > 0
-            Behavior on opacity { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
-            Behavior on x { NumberAnimation { duration: Theme.duration; easing.type: Easing.OutCubic } }
             onMessage: (text, error) => toast.show(text, error)
         }
     }
+    // graphs update only while the performance page shows
+    Binding { target: System; property: "live"; value: pager.position < 0.98 }
 
     // ---- toast ----
     Rectangle {
         id: toast
         property bool error
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: nav.top
-        anchors.bottomMargin: 12
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Theme.s6
         width: Math.min(parent.width - Theme.pad * 2, toastRow.implicitWidth + 36)
         height: Math.max(48, toastText.height + 24)
         radius: 24
@@ -194,74 +214,6 @@ Window {
             error = isError
             opacity = 1
             toastTimer.restart()
-        }
-    }
-
-    // ---- floating navigation pill (thumb reach) ----
-    Rectangle {
-        id: nav
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 14
-        width: navRow.width + 16
-        height: 64
-        radius: 32
-        color: Theme.m3surfaceContainerHigh
-        border.width: 1
-        border.color: Theme.alpha(Theme.m3outline, 0.6)
-
-        component NavItem: Rectangle {
-            id: item
-            property int index
-            property string label
-            property string icon
-            property bool selected
-            signal picked
-            height: 48
-            width: selected ? itemRow.implicitWidth + 36 : 64
-            radius: tap.pressed ? 16 : 24
-            color: selected ? Theme.m3primary : tap.pressed ? Theme.m3surfaceContainerHighest : "transparent"
-            clip: true
-            Behavior on width { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
-            Behavior on color { ColorAnimation { duration: 180 } }
-            Behavior on radius { NumberAnimation { duration: 200; easing.type: Easing.OutBack; easing.overshoot: 2 } }
-            Row {
-                id: itemRow
-                anchors.centerIn: parent
-                spacing: 8
-                MaterialIcon {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: item.icon
-                    size: 24
-                    color: item.selected ? Theme.m3onPrimary : Theme.m3onSurfaceVariant
-                }
-                Text {
-                    visible: item.selected
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: item.label
-                    color: Theme.m3onPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    font.weight: Font.DemiBold
-                }
-            }
-            MouseArea { id: tap; anchors.fill: parent; onClicked: item.picked() }
-        }
-
-        Row {
-            id: navRow
-            anchors.centerIn: parent
-            spacing: 4
-            NavItem {
-                index: 0; label: "Performance"; icon: "monitoring"
-                selected: win.page === 0
-                onPicked: { if (win.page === 0) perf.detail = ""; win.page = 0 }
-            }
-            NavItem {
-                index: 1; label: "Processes"; icon: "view_list"
-                selected: win.page === 1
-                onPicked: win.page = 1
-            }
         }
     }
 }

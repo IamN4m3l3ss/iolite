@@ -17,7 +17,7 @@ Flickable {
     property var stats: []
     default property alias content: extra.data
 
-    contentHeight: col.height + 110        // clear of the floating nav bar
+    contentHeight: col.height + Theme.s8
     boundsBehavior: Flickable.StopAtBounds
     clip: true
 

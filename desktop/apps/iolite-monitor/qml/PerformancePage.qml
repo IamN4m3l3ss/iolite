@@ -4,7 +4,8 @@ import "Format.js" as F
 
 // Performance: a bento grid of live cards (CPU wide with its clusters, gauges
 // for GPU and memory, sparklines for the rest); tap one for its full view.
-// Temperature and battery fill in when their kernel drivers exist.
+// One card per network interface (Wi-Fi with its network and signal, the
+// USB link, ...) and per attached drive, as they come and go.
 Item {
     id: perf
     readonly property var zoneNames: ({
@@ -12,18 +13,22 @@ Item {
         "cpucl2-thermal": "Mongoose M4 cores", "g3d-thermal": "GPU", "isp-thermal": "Camera ISP", "max170xx_battery": "Battery",
     })
     function zoneName(n) { return zoneNames[n] || n.replace(/-thermal$/, "") }
-    property string detail: ""          // "" = the grid, else cpu|gpu|memory|network|disk|temperature|battery
+    // "" = the grid, else cpu|gpu|memory|disk|temperature|battery|net:IFNAME|drive:DEV
+    property string detail: ""
     readonly property var titles: ({
-        cpu: "CPU", gpu: "GPU", memory: "Memory", network: "Network",
+        cpu: "CPU", gpu: "GPU", memory: "Memory",
         disk: "Disk", temperature: "Temperature", battery: "Battery"
     })
-    readonly property string detailTitle: titles[detail] || ""
+    readonly property var detailNet: detail.startsWith("net:") ? netByName(detail.slice(4)) : null
+    readonly property var detailDrive: detail.startsWith("drive:") ? driveByDev(detail.slice(6)) : null
+    readonly property string detailTitle: detailNet ? detailNet.label : detailDrive ? driveTitle(detailDrive) : titles[detail] || ""
     readonly property string detailSubtitle: {
+        if (detailNet) return netSub(detailNet)
+        if (detailDrive) return detailDrive.label + " · " + F.bytes(detailDrive.size)
         switch (detail) {
         case "cpu": return "Exynos 9825 · " + System.cpuCount + " cores"
         case "gpu": return System.gpuName
         case "memory": return "LPDDR4X · " + F.bytes(System.memTotal)
-        case "network": return System.netInterface === "" ? "no interface" : System.netInterface
         case "disk": return "UFS 3.0 · " + System.diskName
         case "temperature": return System.thermals.length + " sensors"
         case "battery": return System.batteries.length ? System.batteries[0].name : ""
@@ -42,6 +47,28 @@ Item {
     readonly property bool batteryKnown: battery !== null && battery.capacity >= 0
     readonly property bool charging: batteryKnown && battery.status === "Charging"
 
+    // network interfaces and drives (lists from the sampler)
+    function netByName(n) { for (const x of System.networks) if (x.name === n) return x; return null }
+    function driveByDev(d) { for (const x of System.drives) if (x.dev === d) return x; return null }
+    function isWifi(n) { return n.kind === "wifi" }
+    function wifiOn(n) { return n.kind === "wifi" && n.connected === true }
+    function signalPct(dbm) { return Math.max(0, Math.min(100, Math.round(2 * (dbm + 100)))) }
+    function band(mhz) { return mhz >= 5925 ? "6 GHz" : mhz >= 4900 ? "5 GHz" : "2.4 GHz" }
+    function netIcon(n) {
+        if (n.kind === "wifi") {
+            if (!wifiOn(n)) return "signal_wifi_off"
+            const s = n.signal || -100
+            return s >= -55 ? "network_wifi" : s >= -67 ? "network_wifi_3_bar" : s >= -75 ? "network_wifi_2_bar" : "network_wifi_1_bar"
+        }
+        return n.kind === "usb-gadget" ? "usb" : n.kind === "virtual" ? "vpn_lock" : "lan"
+    }
+    function netSub(n) {
+        if (n.kind === "wifi") return wifiOn(n) ? n.ssid : (n.up ? "Not connected" : "Off")
+        return n.ip !== "" ? n.ip : (n.up ? n.name : "Disconnected")
+    }
+    readonly property var noNet: ({ name: "", kind: "", label: "", ip: "", up: false, rx: 0, tx: 0, rxHist: [], txHist: [] })
+    function driveTitle(d) { return d.kind === "sd" ? "microSD" : "USB drive" }
+
     function shortCore(n) { return n.replace(/^Cortex-/, "").replace(/^Mongoose /, "") }
     function ghz(mhz) { return mhz >= 1000 ? (mhz / 1000).toFixed(2) + " GHz" : Math.round(mhz) + " MHz" }
 
@@ -49,7 +76,7 @@ Item {
     Flickable {
         id: list
         anchors.fill: parent
-        contentHeight: grid.height + 110        // clear of the floating nav bar
+        contentHeight: grid.height + Theme.s8
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         opacity: perf.detail === "" ? 1 : 0
@@ -130,18 +157,19 @@ Item {
                     onClicked: perf.detail = "memory"
                 }
             }
-            Row {
+            // network interfaces, the disk, sensors and attached drives:
+            // half-width cards that flow (their number changes)
+            Flow {
+                width: parent.width
                 spacing: 12
-                SparkCard {
-                    width: grid.half
-                    icon: "swap_vert"; title: "Network"; sub: System.netInterface || "offline"
-                    accent: Theme.m3primary
-                    big: "↓ " + F.rate(System.netRx)
-                    small: "↑ " + F.rate(System.netTx)
-                    values: System.netRxHistory
-                    values2: System.netTxHistory
-                    maxValue: 0
-                    onClicked: perf.detail = "network"
+                Repeater {
+                    model: System.networks.length
+                    // Wi-Fi first (always, also when off)
+                    delegate: NetCard {
+                        required property int index
+                        n: System.networks[index] || perf.noNet
+                        visible: perf.isWifi(n)
+                    }
                 }
                 SparkCard {
                     width: grid.half
@@ -152,9 +180,6 @@ Item {
                     values: System.diskHistory
                     onClicked: perf.detail = "disk"
                 }
-            }
-            Row {
-                spacing: 12
                 SparkCard {
                     width: grid.half
                     icon: "thermostat"; title: "Temperature"
@@ -205,6 +230,33 @@ Item {
                             size: 22
                             color: Theme.m3onSecondary
                         }
+                    }
+                }
+                // at the end: what is plugged in. Other interfaces (the USB link
+                // to a PC, USB/wired Ethernet, VPNs) only while connected,
+                // then attached drives
+                Repeater {
+                    model: System.networks.length
+                    delegate: NetCard {
+                        required property int index
+                        n: System.networks[index] || perf.noNet
+                        visible: !perf.isWifi(n) && n.up
+                    }
+                }
+                Repeater {
+                    model: System.drives.length
+                    delegate: SparkCard {
+                        required property int index
+                        readonly property var d: System.drives[index] || ({ dev: "", label: "", kind: "usb", size: 0, used: 0, total: 0, mounts: [], read: 0, write: 0, hist: [] })
+                        width: grid.half
+                        icon: d.kind === "sd" ? "sd_card" : "usb"
+                        title: perf.driveTitle(d); sub: d.label
+                        accent: Theme.m3tertiary
+                        big: d.total > 0 ? F.percent(d.used / d.total) : F.bytes(d.size)
+                        small: d.total > 0 ? F.bytes(d.used) + " / " + F.bytes(d.total) : "Not mounted"
+                        values: d.hist
+                        maxValue: 0
+                        onClicked: perf.detail = "drive:" + d.dev
                     }
                 }
             }
@@ -276,6 +328,19 @@ Item {
             }
         }
     }
+    component NetCard: SparkCard {
+        property var n: perf.noNet
+        width: grid.half
+        icon: perf.netIcon(n); title: n.label; sub: perf.netSub(n)
+        accent: perf.isWifi(n) ? Theme.m3primary : Theme.m3secondary
+        dim: perf.isWifi(n) && !perf.wifiOn(n)
+        big: "↓ " + F.rate(n.rx)
+        small: "↑ " + F.rate(n.tx) + (perf.wifiOn(n) ? "  ·  " + perf.band(n.freq) + "  ·  " + n.signal + " dBm" : "")
+        values: n.rxHist
+        values2: n.txHist
+        maxValue: 0
+        onClicked: perf.detail = "net:" + n.name
+    }
     component SparkCard: Card {
         id: sparkCard
         property string icon
@@ -287,8 +352,10 @@ Item {
         property alias values: spark.values
         property alias values2: spark.values2
         property alias maxValue: spark.maxValue
+        property bool dim: false        // e.g. an interface that is down
         height: 196
         clickable: true
+        opacity: dim ? 0.55 : 1
         CardTitle { x: 16; y: 16; width: parent.width - 32; icon: sparkCard.icon; title: sparkCard.title; sub: sparkCard.sub; accent: sparkCard.accent }
         Column {
             x: 16; y: 68
@@ -332,11 +399,12 @@ Item {
             case "cpu": return cpuView
             case "gpu": return gpuView
             case "memory": return memoryView
-            case "network": return networkView
             case "disk": return diskView
             case "temperature": return temperatureView
             case "battery": return batteryView
             }
+            if (perf.detail.startsWith("net:")) return networkView
+            if (perf.detail.startsWith("drive:")) return driveView
             return null
         }
     }
@@ -490,20 +558,61 @@ Item {
     Component {
         id: networkView
         Detail {
-            icon: "swap_vert"
-            value: "↓ " + F.rate(System.netRx)
-            caption: "↑ " + F.rate(System.netTx)
-            values: System.netRxHistory
-            values2: System.netTxHistory
+            readonly property var n: perf.detailNet || ({ name: "", kind: "", label: "", ip: "", up: false, rx: 0, tx: 0, rxHist: [], txHist: [] })
+            readonly property bool wifi: perf.isWifi(n)
+            readonly property bool joined: perf.wifiOn(n)
+            icon: perf.netIcon(n)
+            value: "↓ " + F.rate(n.rx)
+            caption: "↑ " + F.rate(n.tx)
+            values: n.rxHist
+            values2: n.txHist
             maxValue: 0
             topLabel: ""
-            accent: Theme.m3primary
-            stats: [
-                ["Receive", F.rate(System.netRx)],
-                ["Send", F.rate(System.netTx)],
-                ["Interface", System.netInterface || "none"],
-                ["Wi-Fi", "–"],
+            accent: wifi ? Theme.m3primary : Theme.m3secondary
+            stats: wifi && joined ? [
+                ["Network", n.ssid],
+                ["Signal", n.signal + " dBm · " + perf.signalPct(n.signal) + "%"],
+                ["Band", perf.band(n.freq) + " · " + Math.round(n.freq) + " MHz"],
+                ["Link speed", "↓ " + Math.round(n.rxBitrate || 0) + " · ↑ " + Math.round(n.txBitrate || 0) + " Mbit/s"],
+                ["IP address", n.ip || "–"],
+                ["Interface", n.name],
+            ] : [
+                ["State", wifi ? perf.netSub(n) : (n.up ? "Connected" : "Disconnected")],
+                ["IP address", n.ip || "–"],
+                ["Receive", F.rate(n.rx)],
+                ["Send", F.rate(n.tx)],
+                ["Interface", n.name],
             ]
+        }
+    }
+
+    Component {
+        id: driveView
+        Detail {
+            readonly property var d: perf.detailDrive || ({ dev: "", label: "", kind: "usb", size: 0, used: 0, total: 0, mounts: [], read: 0, write: 0, hist: [] })
+            icon: d.kind === "sd" ? "sd_card" : "usb"
+            value: d.total > 0 ? F.bytes(d.used) : F.bytes(d.size)
+            caption: d.total > 0 ? "used of " + F.bytes(d.total) : "Not mounted"
+            values: d.hist
+            maxValue: 0
+            topLabel: ""
+            accent: Theme.m3tertiary
+            stats: [
+                ["Read", F.rate(d.read)],
+                ["Write", F.rate(d.write)],
+                ["Size", F.bytes(d.size)],
+                ["Mounted at", d.mounts.length ? d.mounts.join(", ") : "–"],
+                ["Model", d.label],
+                ["Device", "/dev/" + d.dev],
+            ]
+            Section { visible: d.total > 0; text: "Space" }
+            Meter {
+                visible: d.total > 0
+                width: parent.width
+                height: 22
+                value: d.total > 0 ? d.used / d.total : 0
+                barColor: Theme.m3tertiary
+            }
         }
     }
 

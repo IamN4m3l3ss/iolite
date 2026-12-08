@@ -49,10 +49,15 @@ struct SysState
     QStringList m_drmFdinfo;        // fdinfo files of DRM fds we can read
     int m_round = 0;
 
-    QString m_netIf;
-    unsigned long long m_rxBytes = 0, m_txBytes = 0;
-    double m_netRx = 0, m_netTx = 0;
-    QVector<double> m_rxHist, m_txHist;
+    // network interfaces (not lo): counters and history per interface
+    struct Net { unsigned long long rx = 0, tx = 0; QVector<double> rxHist, txHist; QVariantMap wifi; };
+    QHash<QString, Net> m_nets;
+    int m_netRound = 0;
+    QVariantList m_netList;         // {name, kind, label, up, ip, rx, tx, rxHist, txHist, + Wi-Fi fields}
+    // attached drives (USB mass storage, microSD): counters per disk
+    struct Drive { unsigned long long rd = 0, wr = 0; QVector<double> hist; };
+    QHash<QString, Drive> m_drives;
+    QVariantList m_driveList;       // {dev, label, kind, size, used, total, mounts, read, write, hist}
     QString m_disk;
     unsigned long long m_sectRead = 0, m_sectWritten = 0, m_ioMs = 0;
     double m_diskRead = 0, m_diskWrite = 0, m_diskBusy = 0, m_rootUsed = 0, m_rootTotal = 0;
@@ -76,6 +81,8 @@ private:
     void sampleMemory();
     void sampleGpu(double dt);
     void sampleIo(double dt);
+    void sampleNetwork(double dt);
+    void sampleDrives(double dt, const QStringList &diskstats);
     void sampleSensors();
     QTimer *m_timer = nullptr;
 };
@@ -112,11 +119,13 @@ class SystemMonitor : public QObject, private SysState
     Q_PROPERTY(QList<qreal> gpuHistory READ gpuHistory NOTIFY updated)
     Q_PROPERTY(QList<qreal> gpuMemHistory READ gpuMemHistory NOTIFY updated)
     // I/O (bytes per second)
-    Q_PROPERTY(QString netInterface READ netInterface NOTIFY updated)
-    Q_PROPERTY(double netRx READ netRx NOTIFY updated)
-    Q_PROPERTY(double netTx READ netTx NOTIFY updated)
-    Q_PROPERTY(QList<qreal> netRxHistory READ netRxHistory NOTIFY updated)
-    Q_PROPERTY(QList<qreal> netTxHistory READ netTxHistory NOTIFY updated)
+    // {name, kind: wifi|usb-gadget|usb|ethernet|virtual, label, up, ip, rx, tx,
+    //  rxHist, txHist; Wi-Fi: connected, ssid, signal (dBm), freq (MHz),
+    //  rxBitrate, txBitrate (Mbit/s)}
+    Q_PROPERTY(QVariantList networks READ networks NOTIFY updated)
+    // attached drives: {dev, label, kind: usb|sd, size, used, total (bytes,
+    //  mounted filesystems), mounts: [path], read, write, hist (busy 0..1)}
+    Q_PROPERTY(QVariantList drives READ drives NOTIFY updated)
     Q_PROPERTY(double diskRead READ diskRead NOTIFY updated)
     Q_PROPERTY(double diskWrite READ diskWrite NOTIFY updated)
     Q_PROPERTY(double diskBusy READ diskBusy NOTIFY updated)          // 0..1 active time
@@ -166,11 +175,8 @@ public:
     double gpuFreq() const { return m_gpuFreq; }
     QList<qreal> gpuHistory() const { return m_gpuHist; }
     QList<qreal> gpuMemHistory() const { return m_gpuMemHist; }
-    QString netInterface() const { return m_netIf; }
-    double netRx() const { return m_netRx; }
-    double netTx() const { return m_netTx; }
-    QList<qreal> netRxHistory() const { return m_rxHist; }
-    QList<qreal> netTxHistory() const { return m_txHist; }
+    QVariantList networks() const { return m_netList; }
+    QVariantList drives() const { return m_driveList; }
     double diskRead() const { return m_diskRead; }
     double diskWrite() const { return m_diskWrite; }
     double diskBusy() const { return m_diskBusy; }
