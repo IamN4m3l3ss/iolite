@@ -10,12 +10,12 @@ QtObject {
     id: theme
 
     // --- colours (dark default: iolite violet on near-black) ---
-    property color m3background: "#0c0d10"
-    property color m3surface: "#111217"
-    property color m3surfaceContainerLow: "#15161c"
-    property color m3surfaceContainer: "#1a1b22"
-    property color m3surfaceContainerHigh: "#22232c"
-    property color m3surfaceContainerHighest: "#2b2c36"
+    property color m3background: "#0a0b0e"
+    property color m3surface: "#0f1014"
+    property color m3surfaceContainerLow: "#15161b"
+    property color m3surfaceContainer: "#1b1c23"
+    property color m3surfaceContainerHigh: "#24252e"
+    property color m3surfaceContainerHighest: "#2e2f3a"
     property color m3onSurface: "#e9e6df"
     property color m3onSurfaceVariant: "#9b9aa6"
     property color m3outline: "#3a3b46"
@@ -37,11 +37,15 @@ QtObject {
     // --- type ---
     property string fontFamily: "Inter"                 // inter-font
     property string monoFamily: "JetBrains Mono"        // ttf-jetbrains-mono
-    property int fontSmall: 11
-    property int fontBody: 13
-    property int fontTitle: 16
-    property int fontHeadline: 24
-    property int fontDisplay: 34
+    // sized for a 480 px wide phone held at arm's length
+    property int fontLabel: 12          // chips, captions, units
+    property int fontSmall: 13          // supporting text
+    property int fontBody: 15           // default reading size
+    property int fontBodyLarge: 17
+    property int fontTitle: 18          // list item titles, card titles
+    property int fontTitleLarge: 22     // sheet / dialog titles
+    property int fontHeadline: 28       // collapsed page titles, hero numbers
+    property int fontDisplay: 40        // large page titles
 
     // --- shape and spacing (logical px) ---
     property int radiusSmall: 8
@@ -51,7 +55,17 @@ QtObject {
     property int radiusInner: 18    // tiles inside a card
     property int gap: 8
     property int pad: 16
-    property int touch: 44          // minimum touch target
+    // spacing scale: use these, not ad-hoc numbers
+    property int s1: 4
+    property int s2: 8
+    property int s3: 12
+    property int s4: 16
+    property int s5: 20
+    property int s6: 24
+    property int s8: 32
+    property int touch: 48          // minimum touch target (~9 mm on d2s)
+    property int rowHeight: 64      // one-line list item; two lines grow from here
+    property int edgeGesture: 22    // screen-edge strip the back gesture owns
 
     // --- motion ---
     property int durationShort: 120

@@ -28,10 +28,13 @@ ShellRoot {
         }
     }
     function push(page) { stack.push(pages[page], { nav: app }) }
+    // Back: one page up; on the first page, close the app (like Android)
     function back() {
         System.hideKeyboard()
         if (stack.depth > 1)
             stack.pop()
+        else
+            Qt.quit()
     }
 
     Timer { id: remap; interval: 30; onTriggered: app.showing = true }
@@ -39,6 +42,13 @@ ShellRoot {
     IpcHandler {
         target: "settings"
         function open(page: string): void { app.open(page) }
+        // the Wi-Fi page asking for a network's password (testing the sheet)
+        function wifiPassword(name: string): void {
+            app.open("wifi")
+            const p = stack.currentItem
+            const n = p.nets.find(x => x.name === name)
+            if (n) p.ask(n)
+        }
     }
 
     FloatingWindow {

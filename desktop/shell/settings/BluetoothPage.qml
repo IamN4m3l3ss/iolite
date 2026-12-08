@@ -60,8 +60,8 @@ SettingsPage {
         }
     }
 
-    Group {
-        SettingRow {
+    ListGroup {
+        ListItem {
             emphasized: page.on
             icon: page.on ? "bluetooth" : "bluetooth_disabled"
             title: "Use Bluetooth"
@@ -73,12 +73,12 @@ SettingsPage {
         }
     }
 
-    Group {
+    ListGroup {
         title: "Paired devices"
         visible: page.on && page.paired.length > 0
         Repeater {
             model: page.paired
-            SettingRow {
+            ListItem {
                 id: prow
                 required property var modelData
                 icon: page.deviceIcon(modelData)
@@ -100,12 +100,12 @@ SettingsPage {
         }
     }
 
-    Group {
+    ListGroup {
         title: "Available devices"
         visible: page.on
         Repeater {
             model: page.found
-            SettingRow {
+            ListItem {
                 required property var modelData
                 icon: page.deviceIcon(modelData)
                 title: modelData.name
@@ -114,7 +114,7 @@ SettingsPage {
                 onClicked: page.use(modelData)
             }
         }
-        SettingRow {
+        ListItem {
             visible: page.found.length === 0
             icon: "bluetooth_searching"
             title: "Searching"

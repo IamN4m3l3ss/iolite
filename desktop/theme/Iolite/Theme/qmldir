@@ -4,3 +4,14 @@ MaterialIcon 1.0 MaterialIcon.qml
 Toggle 1.0 Toggle.qml
 Slider 1.0 Slider.qml
 Pressable 1.0 Pressable.qml
+Card 1.0 Card.qml
+IconButton 1.0 IconButton.qml
+Button 1.0 Button.qml
+ListItem 1.0 ListItem.qml
+ListGroup 1.0 ListGroup.qml
+Page 1.0 Page.qml
+Pager 1.0 Pager.qml
+NavPill 1.0 NavPill.qml
+Sheet 1.0 Sheet.qml
+Dialog 1.0 Dialog.qml
+Segmented 1.0 Segmented.qml

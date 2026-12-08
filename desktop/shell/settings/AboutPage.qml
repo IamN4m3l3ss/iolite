@@ -29,19 +29,19 @@ SettingsPage {
         }
     }
 
-    Group {
+    ListGroup {
         title: "Device"
-        SettingRow { icon: "smartphone"; title: "Model"; detail: "Samsung Galaxy Note10+ (d2s)" }
-        SettingRow { icon: "memory"; title: "Processor"; detail: "Exynos 9825 · " + (page.info.cpus || 8) + " cores" }
-        SettingRow { icon: "view_in_ar"; title: "Graphics"; detail: "Mali-G76 MP12 · panfrost" }
-        SettingRow { icon: "memory_alt"; title: "Memory"; detail: page.info.mem || "" }
-        SettingRow { icon: "hard_drive"; title: "Storage"; detail: page.info.disk || "" }
+        ListItem { icon: "smartphone"; title: "Model"; detail: "Samsung Galaxy Note10+ (d2s)" }
+        ListItem { icon: "memory"; title: "Processor"; detail: "Exynos 9825 · " + (page.info.cpus || 8) + " cores" }
+        ListItem { icon: "view_in_ar"; title: "Graphics"; detail: "Mali-G76 MP12 · panfrost" }
+        ListItem { icon: "memory_alt"; title: "Memory"; detail: page.info.mem || "" }
+        ListItem { icon: "hard_drive"; title: "Storage"; detail: page.info.disk || "" }
     }
-    Group {
+    ListGroup {
         title: "Software"
-        SettingRow { icon: "deployed_code"; title: "System"; detail: page.info.os || "" }
-        SettingRow { icon: "terminal"; title: "Kernel"; detail: page.info.kernel || "" }
-        SettingRow { icon: "badge"; title: "Hostname"; detail: page.info.host || "" }
-        SettingRow { icon: "schedule"; title: "Uptime"; detail: page.info.uptime || "" }
+        ListItem { icon: "deployed_code"; title: "System"; detail: page.info.os || "" }
+        ListItem { icon: "terminal"; title: "Kernel"; detail: page.info.kernel || "" }
+        ListItem { icon: "badge"; title: "Hostname"; detail: page.info.host || "" }
+        ListItem { icon: "schedule"; title: "Uptime"; detail: page.info.uptime || "" }
     }
 }

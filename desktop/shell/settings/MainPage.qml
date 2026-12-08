@@ -61,9 +61,9 @@ SettingsPage {
         }
     }
 
-    Group {
+    ListGroup {
         title: "Connections"
-        SettingRow {
+        ListItem {
             icon: Networking.wifiEnabled ? "wifi" : "wifi_off"
             title: "Wi-Fi"
             detail: !Networking.wifiEnabled ? "Off" : page.wifiNet ? page.wifiNet.name : "Not connected"
@@ -72,7 +72,7 @@ SettingsPage {
             onSwitched: on => Networking.wifiEnabled = on
             onClicked: page.nav.push("wifi")
         }
-        SettingRow {
+        ListItem {
             icon: page.adapter && page.adapter.enabled ? "bluetooth" : "bluetooth_disabled"
             title: "Bluetooth"
             detail: !page.adapter ? "Unavailable" : !page.adapter.enabled ? "Off"
@@ -84,16 +84,16 @@ SettingsPage {
         }
     }
 
-    Group {
+    ListGroup {
         title: "Device"
-        SettingRow {
+        ListItem {
             icon: "light_mode"
             title: "Display"
             detail: "Brightness " + Math.round(System.brightness * 100) + "%"
             chevron: true
             onClicked: page.nav.push("display")
         }
-        SettingRow {
+        ListItem {
             icon: System.charging ? "battery_charging_full" : "battery_full"
             title: "Battery"
             detail: (System.battery >= 0 ? System.battery + "%" : "") +
@@ -101,7 +101,7 @@ SettingsPage {
             chevron: true
             onClicked: page.nav.push("battery")
         }
-        SettingRow {
+        ListItem {
             icon: "info"
             title: "About"
             detail: "Exynos 9825"

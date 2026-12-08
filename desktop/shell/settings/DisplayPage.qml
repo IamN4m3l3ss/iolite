@@ -6,7 +6,7 @@ SettingsPage {
     id: page
     title: "Display"
 
-    Group {
+    ListGroup {
         title: "Brightness"
         Rectangle {
             readonly property bool isRow: true
