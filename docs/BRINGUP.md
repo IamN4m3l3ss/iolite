@@ -555,6 +555,12 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
   no address. Our PHY wrote the whole HSP_TUNE register (0xF06C0507), zeroing tx_rise, hsxv,
   tx_fsls and otg; the vendor read-modify-writes only the listed fields. Now RMW: host
   0xC16F3537, device 0xF16F3537. Also tried: USB 2.0 LPM off on the root port (kept).
+- With the tune fixed, a USB 3 stick still failed the same way on the phone's port and on
+  the dock's hub port (a reset done by the dock's hub, not our PHY), while the SS root port
+  logged a port event. USB 3 devices retry SuperSpeed after each USB 2 reset when they see
+  receiver termination; our driver de-isolated the USB3/DP combo PHY (PMU 0x704) but never
+  trains it. Now 0x704 stays isolated (vendor: only its PIPE3 instance de-isolates it).
+  USB 3 and DP alt mode need a USBDP combo PHY driver later. Stick test pending.
 - dev/usb-role-test.sh: forced host role for a few seconds and back, run detached on the phone.
 - Debug: CONFIG_DYNAMIC_DEBUG=y; echo "file drivers/usb/typec/max77705.c +pt" etc. into
   /proc/dynamic_debug/control (also phy-exynos9825-usbdrd.c, usb/core/hub.c).
