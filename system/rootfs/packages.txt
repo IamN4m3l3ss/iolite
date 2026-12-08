@@ -17,7 +17,6 @@ inter-font
 iw
 iwd
 librsvg
-linux-aarch64
 linux-firmware
 make
 matugen
