@@ -5,5 +5,4 @@ import Iolite.Theme
 Page {
     property var nav
     onBackRequested: nav.back()
-    Keys.onBackPressed: e => { nav.back(); e.accepted = true }
 }

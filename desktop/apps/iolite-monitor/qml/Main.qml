@@ -56,6 +56,17 @@ Window {
 
     readonly property bool inDetail: win.page === 0 && perf.detail !== ""
 
+    // Back key / edge gesture (KEY_BACK): detail -> overview -> Performance -> close
+    Shortcut {
+        sequences: ["Back", "Esc"]
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (win.inDetail) perf.detail = ""
+            else if (win.page !== 0) win.page = 0
+            else Qt.quit()
+        }
+    }
+
     // ---- header (left side only: the panel's top-right corner is dead) ----
     Item {
         id: header

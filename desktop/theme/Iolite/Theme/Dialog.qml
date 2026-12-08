@@ -15,12 +15,11 @@ FocusScope {
 
     function open() { opened = true; forceActiveFocus() }
     function close() { opened = false }
+    function back() { close(); rejected() }
 
     anchors.fill: parent
     z: 110
     visible: opened || card.opacity > 0
-    Keys.onBackPressed: e => { close(); rejected(); e.accepted = true }
-    Keys.onEscapePressed: e => { close(); rejected(); e.accepted = true }
 
     Rectangle {
         anchors.fill: parent

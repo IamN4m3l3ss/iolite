@@ -7,7 +7,6 @@ Pressable {
     property string icon: ""
     property string kind: "filled"
     property bool danger: false
-    property bool enabled: true
     readonly property color fg: kind === "filled" ? (danger ? Theme.m3onError : Theme.m3onPrimary)
                               : kind === "tonal" ? (danger ? Theme.m3error : Theme.m3onPrimaryContainer)
                               : (danger ? Theme.m3error : Theme.m3primary)

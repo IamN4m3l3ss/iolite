@@ -2,7 +2,8 @@ import QtQuick
 
 // Page scaffold: a top bar with a back button, a large title that shrinks
 // into the bar as the page scrolls, and a scrolling column for the content.
-// Back (key or edge gesture) emits backRequested. The window's top-right
+// The app's Back (key or edge gesture) calls closeOverlay() first, then
+// emits backRequested (the back button does too). The window's top-right
 // corner stays empty (dead panel pixels): actions sit left of it.
 FocusScope {
     id: page
@@ -16,8 +17,18 @@ FocusScope {
     signal backRequested
 
     focus: true
-    Keys.onBackPressed: e => { if (page.canGoBack) { page.backRequested(); e.accepted = true } }
-    Keys.onEscapePressed: e => { if (page.canGoBack) { page.backRequested(); e.accepted = true } }
+
+    // an open Sheet or Dialog on this page (topmost first): close it
+    function closeOverlay() {
+        for (let i = children.length - 1; i >= 0; i--) {
+            const c = children[i]
+            if (c.opened === true && typeof c.back === "function") {
+                c.back()
+                return true
+            }
+        }
+        return false
+    }
 
     readonly property real collapse: Math.max(0, Math.min(1, (flick.contentY - flick.originY) / 64))
 

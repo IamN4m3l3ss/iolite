@@ -7,8 +7,8 @@
  *   - longer / slower swipe up           -> running apps
  *   - swipe sideways along the bar       -> previous / older app
  *   - tap the bar                        -> toggle the on-screen keyboard
- * Back: pull in from the left or right screen edge (a bubble follows the
- * finger, violet once far enough). The shell gets "back" while home, the
+ * Back: pull in from the left or right screen edge (a capsule with an
+ * arrow comes out with the finger, violet once far enough; backarrow.c). The shell gets "back" while home, the
  * drawer, running apps, quick settings or the power menu show; otherwise
  * the focused app gets KEY_BACK (XF86Back: Firefox, Qt Key_Back).
  * The bar lifts a little (vertically only) while a swipe is in progress and
@@ -32,6 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <wlr/util/log.h>
+#include "backarrow.h"
 #include "shell.h"
 
 #define BAR_W		120	/* the visible pill */
@@ -46,9 +47,9 @@
 #define TAP_SLOP	8
 #define TAP_MS		300
 #define LIFT_MAX	12	/* the pill lifts at most this much */
-#define EDGE_W		18	/* back gesture: strip at the left / right edge */
-#define BACK_DIST	64	/* pull in at least this far for Back */
-#define BUBBLE		56	/* the bubble that follows the finger */
+#define EDGE_W		24	/* back gesture: strip at the left / right edge
+				   (wide: the curved panel edge drops touches) */
+#define BACK_DIST	56	/* pull in at least this far for Back */
 #define KEYBOARD	"wvkbd-mobintl"
 #define SHELL_APP	"iolite-shell"
 
@@ -74,7 +75,7 @@ struct iol_shell {
 	int32_t edge_id;		/* touch id, -1 if none */
 	int edge_side;			/* +1 from the left edge, -1 from the right */
 	double edge_sx, edge_sy, edge_x, edge_y;
-	struct wlr_scene_rect *bubble;
+	struct iol_back_arrow *arrow;
 
 	struct wl_event_source *power_hold;	/* fires when the power key is held */
 	bool power_down;
@@ -279,21 +280,23 @@ static void do_back(struct iol_shell *sh)
 		send_back_key(sh->server);
 }
 
-static void place_bubble(struct iol_shell *sh)
+/* Releasing now would go back: far enough in, and more in than along. */
+static bool edge_armed(struct iol_shell *sh)
 {
-	struct wlr_box full;
-	output_get_full(sh->server, &full);
 	double in = (sh->edge_x - sh->edge_sx) * sh->edge_side;
-	if (in < 6) {
-		wlr_scene_node_set_enabled(&sh->bubble->node, false);
-		return;
-	}
-	double out = rubber(in, BUBBLE + 8);		/* how far it comes out */
-	int cx = sh->edge_side > 0 ? full.x - BUBBLE / 2 + (int)out
-				   : full.x + full.width + BUBBLE / 2 - (int)out;
-	wlr_scene_node_set_position(&sh->bubble->node, cx - BUBBLE / 2, (int)sh->edge_y - BUBBLE / 2);
-	wlr_scene_rect_set_color(sh->bubble, in >= BACK_DIST ? c_violet : c_light);
-	wlr_scene_node_set_enabled(&sh->bubble->node, true);
+	return in >= BACK_DIST && in > fabs(sh->edge_y - sh->edge_sy) * 0.7;
+}
+
+static void place_arrow(struct iol_shell *sh)
+{
+	struct iol_server *server = sh->server;
+	struct wlr_box full;
+	output_get_full(server, &full);
+	double in = (sh->edge_x - sh->edge_sx) * sh->edge_side;
+	double edge = sh->edge_side > 0 ? full.x : full.x + full.width;
+	back_arrow_update(sh->arrow, sh->edge_side, edge, sh->edge_y, in > 0 ? in : 0,
+			  edge_armed(sh), full.y + shell_reserved_top(server) + 8,
+			  full.y + full.height - shell_reserved_bottom(server) - 8, server->scale);
 }
 
 static bool edge_down(struct iol_shell *sh, int32_t id, double lx, double ly)
@@ -317,11 +320,10 @@ static bool edge_down(struct iol_shell *sh, int32_t id, double lx, double ly)
 
 static void edge_end(struct iol_shell *sh, bool commit)
 {
-	double in = (sh->edge_x - sh->edge_sx) * sh->edge_side;
-	double dy = fabs(sh->edge_y - sh->edge_sy);
+	bool armed = edge_armed(sh);
 	sh->edge_id = -1;
-	wlr_scene_node_set_enabled(&sh->bubble->node, false);
-	if (commit && in >= BACK_DIST && in > dy)
+	back_arrow_release(sh->arrow);
+	if (commit && armed)
 		do_back(sh);
 }
 
@@ -339,9 +341,8 @@ void shell_init(struct iol_server *server)
 
 	sh->background = wlr_scene_rect_create(server->layers[IOL_LAYER_SHELL_BACK], 0, 0, c_background);
 	sh->pill = wlr_scene_rect_create(server->layers[IOL_LAYER_SHELL_FRONT], BAR_W, BAR_H, c_violet);
-	sh->bubble = wlr_scene_rect_create(server->layers[IOL_LAYER_SHELL_FRONT], BUBBLE, BUBBLE, c_light);
-	wlr_scene_rect_set_corner_radius(sh->bubble, BUBBLE / 2);
-	wlr_scene_node_set_enabled(&sh->bubble->node, false);
+	sh->arrow = back_arrow_create(server->layers[IOL_LAYER_SHELL_FRONT],
+				      wl_display_get_event_loop(server->display));
 	show_home(sh, true);		/* start on the home screen */
 }
 
@@ -365,6 +366,7 @@ int shell_reserved_bottom(struct iol_server *server)
 void shell_destroy(struct iol_server *server)
 {
 	wl_event_source_remove(server->shell->power_hold);
+	back_arrow_destroy(server->shell->arrow);
 	free(server->shell);
 	server->shell = NULL;
 }
@@ -447,7 +449,7 @@ void shell_touch_motion(struct iol_server *server, int32_t id, double lx, double
 	if (id == sh->edge_id) {
 		sh->edge_x = lx;
 		sh->edge_y = ly;
-		place_bubble(sh);
+		place_arrow(sh);
 		return;
 	}
 	if (id != sh->gesture_id)

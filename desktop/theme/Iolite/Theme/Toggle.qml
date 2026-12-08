@@ -4,7 +4,6 @@ import QtQuick
 Item {
     id: t
     property bool checked: false
-    property bool enabled: true
     signal toggled(bool on)
 
     implicitWidth: 56

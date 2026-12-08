@@ -31,6 +31,9 @@ ShellRoot {
     // Back: one page up; on the first page, close the app (like Android)
     function back() {
         System.hideKeyboard()
+        const p = stack.currentItem
+        if (p && typeof p.closeOverlay === "function" && p.closeOverlay())
+            return
         if (stack.depth > 1)
             stack.pop()
         else
@@ -67,12 +70,17 @@ ShellRoot {
             app.open(Quickshell.env("IOLITE_SETTINGS_PAGE"))
         }
 
+        // Back key / edge gesture (KEY_BACK) wherever the focus is
+        Shortcut {
+            sequences: ["Back", "Esc"]
+            context: Qt.ApplicationShortcut
+            onActivated: app.back()
+        }
+
         StackView {
             id: stack
             anchors.fill: parent
             focus: true
-            Keys.onEscapePressed: app.back()
-            Keys.onBackPressed: app.back()
 
             pushEnter: Transition {
                 ParallelAnimation {

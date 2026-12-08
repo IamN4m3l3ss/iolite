@@ -1,7 +1,7 @@
 import QtQuick
 
 // Modal bottom sheet: slides up over a scrim, drag it down (or tap the
-// scrim, or Back) to dismiss. Put it last in a window so it stacks on top.
+// scrim, or Back through the page's closeOverlay) to dismiss. Put it last in a window so it stacks on top.
 FocusScope {
     id: sheet
     property bool opened: false
@@ -11,12 +11,11 @@ FocusScope {
 
     function open() { opened = true; forceActiveFocus() }
     function close() { if (opened) { opened = false; dismissed() } }
+    function back() { close() }
 
     anchors.fill: parent
     z: 100
     visible: opened || panel.offset < panel.height + 30
-    Keys.onBackPressed: e => { close(); e.accepted = true }
-    Keys.onEscapePressed: e => { close(); e.accepted = true }
 
     Rectangle {
         anchors.fill: parent

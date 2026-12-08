@@ -16,7 +16,7 @@ server_src += custom_target('ext_background_effect_c',
 
 executable('iolite-wm',
   'src/main.c', 'src/output.c', 'src/view.c', 'src/layer.c',
-  'src/input.c', 'src/shell.c', 'src/effects.c',
+  'src/input.c', 'src/shell.c', 'src/effects.c', 'src/backarrow.c',
   server_src,
   # scenefx first: it defines the wlr_scene_* symbols again (with corners,
   # blur, shadows) and the dynamic linker binds them to the first library

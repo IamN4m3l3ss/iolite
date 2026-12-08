@@ -206,7 +206,7 @@ Item {
             Row {
                 visible: !page.pinned.kernel && !page.pinned.gone
                 spacing: 8
-                Button {
+                PillButton {
                     text: "End"
                     icon: "close"
                     fill: Theme.m3secondaryContainer
@@ -217,7 +217,7 @@ Item {
                         Processes.refresh()
                     }
                 }
-                Button {
+                PillButton {
                     text: page.armed ? "Confirm" : "Force stop"
                     icon: page.armed ? "warning" : "dangerous"
                     fill: page.armed ? Theme.m3error : Theme.m3errorContainer
