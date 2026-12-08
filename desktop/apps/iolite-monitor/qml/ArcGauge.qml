@@ -11,9 +11,8 @@ Item {
     property real thickness: 12
     default property alias content: inner.data
 
-    // no easing between samples: a 280 ms sweep every second kept the app
-    // (and the compositor) drawing ~17 frames a second while idle
-    readonly property real shown: Math.max(0, Math.min(1, value))
+    property real shown: Math.max(0, Math.min(1, value))
+    Behavior on shown { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
     readonly property real r: (Math.min(width, height) - thickness) / 2
 
     Shape {
