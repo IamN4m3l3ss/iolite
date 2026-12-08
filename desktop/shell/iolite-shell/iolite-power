@@ -1,0 +1,3 @@
+#!/bin/sh
+# Open the power menu (part of iolite-shell).
+exec iolite-shell power

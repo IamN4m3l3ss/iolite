@@ -67,7 +67,6 @@ struct iol_shell {
 };
 
 #define POWER_HOLD_MS	450
-#define POWER_MENU	"iolite-power"
 
 /* Resistance: follows 1:1 at first, then flattens out toward max. */
 static double rubber(double d, double max)
@@ -185,20 +184,15 @@ static void add_sample(struct iol_shell *sh, double y, uint32_t ms)
 	sh->nsamples++;
 }
 
-/* Ask the resident power menu to open. 0 if sent. */
-static int power_menu_open(void)
-{
-	return send_line("iolite-power.sock", "open\n");
-}
-
 static int power_held(void *data)
 {
 	struct iol_shell *sh = data;
 	if (!sh->power_down)
 		return 0;
-	if (power_menu_open() < 0) {
-		wlr_log(WLR_INFO, "power menu not running, starting it");
-		spawn("exec " POWER_MENU);	/* starts it already open */
+	/* the power menu lives in the shell process */
+	if (send_line("iolite-shell.sock", "power\n") < 0) {
+		wlr_log(WLR_INFO, "shell not running, starting it with the power menu open");
+		spawn("IOLITE_POWER_OPEN=1 exec " SHELL_APP);
 	}
 	return 0;
 }
@@ -224,7 +218,6 @@ void shell_ready(struct iol_server *server)
 	/* WAYLAND_DISPLAY is set now: start the shell's own clients. */
 	spawn("exec " SHELL_APP);
 	spawn("exec " KEYBOARD " --hidden");
-	spawn("exec " POWER_MENU " --daemon");	/* resident, so holding power opens it at once */
 }
 
 int shell_reserved_top(struct iol_server *server)

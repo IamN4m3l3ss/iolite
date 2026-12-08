@@ -478,9 +478,11 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
 
 ## Power menu + restart targets (2026-12-07)
 
-- Hold power 450 ms: iolite-wm writes "open" to $XDG_RUNTIME_DIR/iolite-power.sock; the
-  menu (Quickshell, desktop/shell/power) runs hidden for the whole session, started by
-  iolite-wm (`iolite-power --daemon`). If it isn't running, iolite-wm starts it open.
+- Hold power 450 ms: iolite-wm writes "power" to $XDG_RUNTIME_DIR/iolite-shell.sock; the
+  menu is part of the shell process since 2026-12-08 (desktop/shell/iolite-shell/PowerMenu.qml,
+  one Quickshell process instead of two: 146 -> 124 MB PSS). If the shell isn't running,
+  iolite-wm starts it with IOLITE_POWER_OPEN=1. `iolite-power` = `iolite-shell power`.
+  IOLITE_ANIM_SLOW=N stretches shell animations N times, to capture them with grim.
   Apps don't get KEY_POWER; logind ignores the power key (logind.conf.d).
 - iolite-reboot normal | options | recovery | off, as the user:
   - recovery: logind SetRebootParameter "recovery" -> syscon-reboot-mode INFORM3 (one-shot,

@@ -128,7 +128,7 @@ PanelWindow {
                         anchors.bottom: parent.bottom
                         spacing: 10
                         RoundButton { icon: "settings"; onClicked: { qs.close(); System.openSettings() } }
-                        RoundButton { icon: "power_settings_new"; onClicked: { qs.close(); System.run(["iolite-power"]) } }
+                        RoundButton { icon: "power_settings_new"; onClicked: qs.shell.command("power") }
                     }
                 }
 

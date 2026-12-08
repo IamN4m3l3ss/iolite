@@ -10,6 +10,7 @@ import Iolite.Shell
 // sends one-word commands on $XDG_RUNTIME_DIR/iolite-shell.sock:
 //   home      apps hidden, show home      recents   show running apps
 //   drawer    the app drawer             quick     toggle quick settings
+//   power     open the power menu        back      one step back (edge swipe)
 ShellRoot {
     id: root
 
@@ -36,11 +37,26 @@ ShellRoot {
         case "quick":
             quickOpen = !quickOpen
             break
+        case "power":
+            quickOpen = false
+            power.open()
+            break
+        case "back":
+            back()
+            break
         }
+    }
+
+    // the back gesture / key, innermost surface first
+    function back() {
+        if (power.mapped) power.back()
+        else if (quickOpen) quickOpen = false
+        else if (view !== "home") command("home")
     }
 
     Component.onCompleted: {
         Theme.load()
+        if (Quickshell.env("IOLITE_POWER_OPEN") === "1") power.open()
         Quickshell.execDetached(["mkdir", "-p", Quickshell.env("HOME") + "/.config/iolite"])
     }
 
@@ -58,6 +74,9 @@ ShellRoot {
         function recents(): void { root.command("recents") }
         function quick(): void { root.command("quick") }
         function drawer(): void { root.command("drawer") }
+        function power(): void { root.command("power") }
+        function back(): void { root.command("back") }
+        function powerRestart(): void { root.command("power"); power.level = "restart" }
         // start an app by desktop id, the same way the drawer does
         function launch(id: string): void {
             const e = DesktopEntries.heuristicLookup(id)
@@ -78,6 +97,8 @@ ShellRoot {
                 toasts.show(n)
         }
     }
+
+    PowerMenu { id: power }
 
     Home { shell: root }
     Bar { shell: root; notifications: notifications }

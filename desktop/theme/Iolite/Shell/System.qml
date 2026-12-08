@@ -7,6 +7,8 @@ import Quickshell.Io
 // brightness, the on-screen keyboard and app launching. Polls sysfs (it
 // sends no change events) every few seconds.
 Singleton {
+    // IOLITE_ANIM_SLOW=8 stretches shell animations 8x (capturing them for checks)
+    readonly property real slow: Math.max(1, Number(Quickshell.env("IOLITE_ANIM_SLOW") || 1))
     id: sys
 
     readonly property string batteryDir: "/sys/class/power_supply/max170xx_battery/"

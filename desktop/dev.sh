@@ -28,11 +28,12 @@ tar -cf - desktop/meson.build desktop/protocol desktop/compositor desktop/shell 
 	install -Dm644 desktop/apps/iolite-monitor/iolite-monitor.desktop /usr/local/share/applications/iolite-monitor.desktop
 	install -Dm644 desktop/apps/iolite-monitor/iolite-monitor.svg /usr/local/share/icons/hicolor/scalable/apps/iolite-monitor.svg
 	# Quickshell configs: power menu, the shell (bar, quick settings, home), Settings
-	for q in power iolite-shell settings; do
+	rm -rf /usr/local/share/iolite/shell/power	# merged into iolite-shell
+	for q in iolite-shell settings; do
 		rm -rf /usr/local/share/iolite/shell/$q && mkdir -p /usr/local/share/iolite/shell/$q
 		install -m644 desktop/shell/$q/*.qml /usr/local/share/iolite/shell/$q/
 	done
-	install -m755 desktop/shell/power/iolite-power desktop/shell/iolite-shell/iolite-shell desktop/shell/settings/iolite-settings /usr/local/bin/
+	install -m755 desktop/shell/iolite-shell/iolite-power desktop/shell/iolite-shell/iolite-shell desktop/shell/settings/iolite-settings /usr/local/bin/
 	install -Dm644 desktop/shell/settings/iolite-settings.desktop /usr/local/share/applications/iolite-settings.desktop
 	install -Dm644 desktop/shell/settings/iolite-settings.svg /usr/local/share/icons/hicolor/scalable/apps/iolite-settings.svg
 	rm -f /usr/local/bin/iolite-home
