@@ -421,6 +421,11 @@ PanelWindow {
         visible: opacity > 0
         Behavior on opacity { NumberAnimation { duration: Theme.duration } }
         readonly property var tops: ToplevelManager.toplevels.values
+        // nothing (left) to show: back home (the last card swiped away, or
+        // opened with no apps running)
+        function leaveIfEmpty() { if (on && tops.length === 0) home.shell.command("home") }
+        onTopsChanged: leaveIfEmpty()
+        onOnChanged: leaveIfEmpty()
 
         MouseArea { anchors.fill: parent; onClicked: home.shell.command("home") }
 
@@ -502,7 +507,10 @@ PanelWindow {
                         drag.maximumY: 0
                         drag.threshold: 14
                         onReleased: rcard.y < -140 ? flyUp.start() : settle.start()
-                        onClicked: cardItem.modelData.activate()
+                        onClicked: {
+                            cardItem.modelData.activate()
+                            home.shell.view = "home"    // the app comes up; home next time
+                        }
                     }
                 }
             }
@@ -525,9 +533,6 @@ PanelWindow {
                 color: Theme.m3onSurface
             }
         }
-
-        // nothing open: plain home
-        onOnChanged: if (on && tops.length === 0) home.shell.command("home")
     }
 
     // ------------------------------------------------------------ app button
