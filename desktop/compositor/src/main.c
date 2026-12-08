@@ -246,6 +246,11 @@ int main(int argc, char **argv)
 	setenv("XDG_CURRENT_DESKTOP", "iolite", true);
 	setenv("GDK_BACKEND", "wayland", false);
 	setenv("QT_QPA_PLATFORM", "wayland", false);
+	/* Qt Quick holds back each touch move and asks for a frame to deliver
+	 * it in: a finger moving over a still Qt app made it redraw (and us
+	 * composite) every frame, ~3x the idle GPU load. Deliver them as they
+	 * come instead. */
+	setenv("QML_NO_TOUCH_COMPRESSION", "1", false);
 	signal(SIGPIPE, SIG_IGN);
 	struct wl_event_source *sigterm = wl_event_loop_add_signal(loop, SIGTERM, on_signal, &server);
 	struct wl_event_source *sigint = wl_event_loop_add_signal(loop, SIGINT, on_signal, &server);
