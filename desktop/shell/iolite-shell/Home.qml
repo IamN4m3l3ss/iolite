@@ -427,110 +427,218 @@ PanelWindow {
         onTopsChanged: leaveIfEmpty()
         onOnChanged: leaveIfEmpty()
 
+        // a dim layer over home: the list reads as a layer above it
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.alpha(Theme.m3background, 0.78)
+        }
         MouseArea { anchors.fill: parent; onClicked: home.shell.command("home") }
 
-        ListView {
-            id: cards
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.verticalCenterOffset: -10
-            width: parent.width
-            height: 560
-            orientation: ListView.Horizontal
-            spacing: 18
-            snapMode: ListView.SnapToItem
-            preferredHighlightBegin: (width - 300) / 2
-            preferredHighlightEnd: (width + 300) / 2
-            highlightRangeMode: ListView.StrictlyEnforceRange
-            model: recents.tops.slice().reverse()
-            scale: recents.on ? 1 : 0.9
-            Behavior on scale { NumberAnimation { duration: 320; easing.type: Easing.OutBack } }
-            delegate: Item {
-                id: cardItem
-                required property var modelData
-                width: 300
-                height: cards.height
-                readonly property var entry: DesktopEntries.heuristicLookup(modelData.appId === "org.quickshell" ? modelData.title : modelData.appId)
+        Column {
+            id: taskPanel
+            x: Theme.s4
+            width: parent.width - Theme.s4 * 2
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Theme.s6
+            spacing: Theme.s3
+            transform: Translate {
+                y: recents.on ? 0 : 32
+                Behavior on y { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
+            }
 
-                Rectangle {
-                    id: rcard
-                    width: parent.width
-                    height: parent.height - 70
-                    y: 0
-                    radius: 34
-                    color: Theme.m3surfaceContainer
-                    border.width: 1
-                    border.color: Theme.alpha(Theme.m3outlineVariant, 0.6)
-                    opacity: 1 - Math.min(1, -y / 300)
-
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 16
-                        AppIcon {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            size: 96
-                            icon: cardItem.entry ? cardItem.entry.icon : ""
-                            name: cardItem.entry ? cardItem.entry.name : cardItem.modelData.appId
-                        }
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: 250
-                            horizontalAlignment: Text.AlignHCenter
-                            text: cardItem.entry ? cardItem.entry.name : cardItem.modelData.appId
-                            color: Theme.m3onSurface
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontTitle + 4
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
-                        }
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: 250
-                            horizontalAlignment: Text.AlignHCenter
-                            visible: text !== "" && text !== (cardItem.entry ? cardItem.entry.name : "")
-                            text: cardItem.modelData.title
-                            color: Theme.m3onSurfaceVariant
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontBody
-                            elide: Text.ElideRight
-                            maximumLineCount: 2
-                            wrapMode: Text.Wrap
-                        }
+            Item {
+                width: parent.width
+                height: Theme.touch
+                Row {
+                    x: Theme.s2
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.s3
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Running"
+                        color: Theme.m3onSurface
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontTitleLarge
+                        font.weight: Font.DemiBold
                     }
-
-                    NumberAnimation on y { id: flyUp; running: false; to: -700; duration: 220; easing.type: Easing.InCubic; onFinished: cardItem.modelData.close() }
-                    NumberAnimation on y { id: settle; running: false; to: 0; duration: 280; easing.type: Easing.OutBack }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        drag.target: rcard
-                        drag.axis: Drag.YAxis
-                        drag.maximumY: 0
-                        drag.threshold: 14
-                        onReleased: rcard.y < -140 ? flyUp.start() : settle.start()
-                        onClicked: {
-                            cardItem.modelData.activate()
-                            home.shell.view = "home"    // the app comes up; home next time
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(height, countText.implicitWidth + 14)
+                        height: 24
+                        radius: 12
+                        color: Theme.m3primaryContainer
+                        Text {
+                            id: countText
+                            anchors.centerIn: parent
+                            text: taskList.count
+                            color: Theme.m3onPrimaryContainer
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall
+                            font.weight: Font.DemiBold
+                            font.features: { "tnum": 1 }
                         }
                     }
                 }
+                Button {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: taskList.count > 1
+                    kind: "tonal"
+                    icon: "clear_all"
+                    text: "Close all"
+                    onClicked: { for (const t of recents.tops.slice()) t.close() }
+                }
+            }
+
+            // oldest at the top, newest at the bottom (nearest the thumb)
+            ListView {
+                id: taskList
+                width: parent.width
+                height: Math.min(contentHeight, recents.height - home.topSafe - 140)
+                interactive: contentHeight > height
+                clip: interactive
+                spacing: 3
+                model: ToplevelManager.toplevels
+                onCountChanged: positionViewAtEnd()
+                Connections {
+                    target: recents
+                    function onOnChanged() { if (recents.on) taskList.positionViewAtEnd() }
+                }
+                add: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.duration } }
+                remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 140 } }
+                displaced: Transition { NumberAnimation { property: "y"; duration: 260; easing.type: Easing.OutCubic } }
+                delegate: TaskRow {}
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ running app row
+    component TaskRow: Item {
+        id: row
+        required property var modelData
+        required property int index
+        readonly property var entry: DesktopEntries.heuristicLookup(modelData.appId === "org.quickshell" ? modelData.title : modelData.appId)
+        readonly property string appName: entry ? entry.name : modelData.appId
+        readonly property bool first: index === 0
+        readonly property bool last: index === ListView.view.count - 1
+        readonly property real big: 22
+        readonly property real small: 6
+        readonly property real swipe: Math.min(1, Math.abs(face.x) / 110)
+        width: ListView.view.width
+        height: 72
+
+        // staggered rise when running apps opens, newest (bottom) first
+        property real enter: 1
+        SequentialAnimation {
+            id: enterAnim
+            PropertyAction { target: row; property: "enter"; value: 0 }
+            PauseAnimation { duration: (row.ListView.view.count - 1 - row.index) * 30 }
+            NumberAnimation { target: row; property: "enter"; to: 1; duration: 300; easing.type: Easing.OutCubic }
+        }
+        Connections {
+            target: recents
+            function onOnChanged() { if (recents.on) enterAnim.restart() }
+        }
+        opacity: enter
+        transform: Translate { y: (1 - row.enter) * 18 }
+
+        // under the row while it is swiped: closing
+        Rectangle {
+            anchors.fill: parent
+            topLeftRadius: row.first ? row.big : row.small
+            topRightRadius: topLeftRadius
+            bottomLeftRadius: row.last ? row.big : row.small
+            bottomRightRadius: bottomLeftRadius
+            color: Theme.alpha(Theme.m3error, 0.22 * row.swipe)
+            MaterialIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                x: face.x > 0 ? 22 : parent.width - width - 22
+                text: "close"
+                size: 24
+                color: Theme.m3error
+                opacity: row.swipe
             }
         }
 
-        Pressable {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 46
-            visible: recents.tops.length > 1
-            width: 64
-            height: 64
-            restRadius: 22
-            color: Theme.m3secondaryContainer
-            onClicked: { for (const t of recents.tops.slice()) t.close() }
-            MaterialIcon {
-                anchors.centerIn: parent
-                text: "clear_all"
-                size: 28
-                color: Theme.m3onSurface
+        Rectangle {
+            id: face
+            width: parent.width
+            height: parent.height
+            topLeftRadius: row.first ? row.big : row.small
+            topRightRadius: topLeftRadius
+            bottomLeftRadius: row.last ? row.big : row.small
+            bottomRightRadius: bottomLeftRadius
+            color: swipeArea.pressed && !swipeArea.drag.active ? Theme.m3surfaceContainerHighest : Theme.m3surfaceContainerHigh
+            opacity: 1 - row.swipe * 0.5
+            Behavior on color { ColorAnimation { duration: 120 } }
+
+            AppIcon {
+                x: Theme.s4
+                anchors.verticalCenter: parent.verticalCenter
+                size: 40
+                icon: row.entry ? row.entry.icon : ""
+                name: row.appName
+            }
+            Column {
+                x: Theme.s4 + 40 + Theme.s4
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - x - closeBtn.width - Theme.s3
+                spacing: 1
+                Text {
+                    width: parent.width
+                    text: row.appName
+                    color: Theme.m3onSurface
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBodyLarge
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+                Text {
+                    width: parent.width
+                    visible: text !== "" && text !== row.appName
+                    text: row.modelData.title
+                    color: Theme.m3onSurfaceVariant
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                    elide: Text.ElideRight
+                }
+            }
+
+            NumberAnimation on x { id: flyOut; running: false; duration: 180; easing.type: Easing.InCubic; onFinished: row.modelData.close() }
+            NumberAnimation on x { id: settle; running: false; to: 0; duration: 260; easing.type: Easing.OutBack }
+
+            MouseArea {
+                id: swipeArea
+                anchors.fill: parent
+                anchors.rightMargin: closeBtn.width + Theme.s2
+                drag.target: face
+                drag.axis: Drag.XAxis
+                drag.threshold: 14
+                drag.filterChildren: true
+                onReleased: {
+                    if (Math.abs(face.x) > 110) {
+                        flyOut.to = face.x > 0 ? row.width : -row.width
+                        flyOut.start()
+                    } else if (face.x !== 0) {
+                        settle.start()
+                    }
+                }
+                onClicked: {
+                    row.modelData.activate()
+                    home.shell.view = "home"    // the app comes up; home next time
+                }
+            }
+            IconButton {
+                id: closeBtn
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.s2
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "close"
+                iconColor: Theme.m3onSurfaceVariant
+                onClicked: {
+                    flyOut.to = row.width
+                    flyOut.start()
+                }
             }
         }
     }
