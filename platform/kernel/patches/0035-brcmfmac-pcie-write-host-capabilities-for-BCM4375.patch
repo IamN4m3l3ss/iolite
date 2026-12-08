@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Tue, 8 Dec 2026 18:07:29 +0100
+Subject: [PATCH 35/35] brcmfmac: pcie: write host capabilities for BCM4375
+
+BCM4375 firmware (18.41.117, shared rev 7) reads pciedev_shared_t.host_cap.
+With nothing written there it answers ioctls and sends events but never
+completes a received data frame, so no EAPOL reaches the supplicant and
+every WPA handshake ends in a deauth (reason 15). Write the IPC revision,
+no out-of-band device wake (no host-driven deep sleep), no trap on
+unsupported requests, and host-ready when the firmware supports it, as
+the vendor DHD does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../broadcom/brcm80211/brcmfmac/pcie.c        | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+index bf6a77a5f..e04c08147 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+@@ -237,6 +237,11 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
+ #define BRCMF_SHARED_DMA_SCRATCH_ADDR_OFFSET	56
+ #define BRCMF_SHARED_DMA_RINGUPD_LEN_OFFSET	64
+ #define BRCMF_SHARED_DMA_RINGUPD_ADDR_OFFSET	68
++#define BRCMF_SHARED_HOST_CAP_OFFSET		84
++
++#define BRCMF_HOSTCAP_H2D_ENABLE_HOSTRDY	0x00000400
++#define BRCMF_HOSTCAP_DS_NO_OOB_DW		0x00001000
++#define BRCMF_HOSTCAP_UR_FW_NO_TRAP		0x00800000
+ 
+ #define BRCMF_RING_H2D_RING_COUNT_OFFSET	0
+ #define BRCMF_RING_D2H_RING_COUNT_OFFSET	1
+@@ -1649,6 +1654,23 @@ brcmf_pcie_init_share_ram_info(struct brcmf_pciedev_info *devinfo,
+ 			devinfo->dma_idx_sz = sizeof(u32);
+ 	}
+ 
++	/* rev6+: tell the firmware which IPC revision and features the host
++	 * uses (pciedev_shared_t.host_cap). BCM4375 firmware that finds
++	 * nothing here sends events and ioctl replies but never completes
++	 * a received data frame: no EAPOL, so every WPA handshake times out.
++	 */
++	if (shared->version >= 6 &&
++	    devinfo->ci->chip == BRCM_CC_4375_CHIP_ID) {
++		u32 cap = shared->version | BRCMF_HOSTCAP_DS_NO_OOB_DW |
++			  BRCMF_HOSTCAP_UR_FW_NO_TRAP;
++
++		if (shared->flags & BRCMF_PCIE_SHARED_HOSTRDY_DB1)
++			cap |= BRCMF_HOSTCAP_H2D_ENABLE_HOSTRDY;
++		brcmf_pcie_write_tcm32(devinfo, sharedram_addr +
++				       BRCMF_SHARED_HOST_CAP_OFFSET, cap);
++		brcmf_dbg(PCIE, "host capabilities 0x%08x\n", cap);
++	}
++
+ 	addr = sharedram_addr + BRCMF_SHARED_MAX_RXBUFPOST_OFFSET;
+ 	shared->max_rxbufpost = brcmf_pcie_read_tcm16(devinfo, addr);
+ 	if (shared->max_rxbufpost == 0)

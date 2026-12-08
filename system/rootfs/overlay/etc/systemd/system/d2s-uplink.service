@@ -1,0 +1,11 @@
+[Unit]
+Description=Default route and DNS via the PC over USB (usb0 is configured by the initramfs)
+After=network-pre.target
+Before=network.target time-sync.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# metric 1000: Wi-Fi (NetworkManager, 600) wins when connected; the PC is the fallback
+ExecStart=/usr/bin/ip route replace default via 172.16.42.2 dev usb0 metric 1000
+[Install]
+WantedBy=multi-user.target

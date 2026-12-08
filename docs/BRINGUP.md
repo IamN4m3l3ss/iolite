@@ -592,7 +592,7 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
 - The Note10+ motor is a Cirrus CS40L25 at I2C 0x40 (stock cirrus,cs40l25a), not the
   MAX77705 haptic of the S10. Motor boost enable gpg1-7.
 
-## Wi-Fi: BCM4375 over PCIe (2026-12-08): FLASHED, scans on 2.4 + 5 GHz
+## Wi-Fi: BCM4375 over PCIe (2026-12-08): FLASHED, connects (WPA2, ~200 Mbit/s on 5 GHz)
 
 - New host glue drivers/pci/controller/dwc/pcie-exynos9820.c (module pcie_exynos9820):
   GEN2 x1 channel 0 in BLK_FSYS1 (stock pcie0@13ED0000, vendor "samsung,exynos-pcie" v0).
@@ -608,12 +608,22 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
   "elbi" itself unless pci->elbi_base is set first.
 - brcmfmac: + BCM4375 (chip 0x4375, PCIe 0x4475), TCM base 0x170000 (DHD uses the 4369 base),
   WCC_SEED random seed. Samsung DHD firmware 18.41.117 boots as is.
+  host_cap (pciedev_shared_t +84) MUST be written for this firmware (patch 0035): without
+  it the firmware takes the posted RX buffers but never completes a data frame (events and
+  ioctls still work, so scans look fine), no EAPOL arrives and every WPA handshake ends in
+  an AP deauth, reason 15. We write rev | DS_NO_OOB_DW | UR_FW_NO_TRAP | H2D_ENABLE_HOSTRDY
+  like the vendor DHD (bcmdhd_101_16 dhd_set_host_cap). Shared flags read 0x30040007:
+  rev 7, D2H_SYNC_XORCSUM, HOSTRDY_SUPPORT, NO_OOB_DW; no DMA indices; 511 RX buffers.
+  Debug without BRCMDBG: the firmware console (pcie.c console_read) and the ring r/w
+  pointers show where frames stop; the kernel has no nlmon, so iwmon does not work.
 - Firmware (dev/install-bcm4375-firmware.sh, from private/recon/fw): bcmdhd_sta.bin_b1,
   nvram.txt_CS01_semco_b1 (header = stock Nv_info "SWB-E43 R03 SEMCO ... D2X-EUR"),
   bcmdhd_clm.blob, as brcmfmac4375-pcie.{bin,txt,clm_blob}.
-- Userspace: iwd (EnableNetworkConfiguration, own DHCP); needs CRYPTO_USER_API_HASH/
-  SKCIPHER and KEY_DH_OPERATIONS. iwd keeps the kernel name: wlan0.
-  Connect: iwctl station wlan0 connect <SSID>.
-- TODO: throughput/stability test on a real AP; L1SS/IA power saving; suspend; the
+- Userspace: NetworkManager with wifi.backend=iwd (iwd EnableNetworkConfiguration=false,
+  NM does DHCP; usb0 unmanaged); iwd needs CRYPTO_USER_API_HASH/SKCIPHER and
+  KEY_DH_OPERATIONS. Interface wlan0. Connect from Settings -> Wi-Fi or nmcli.
+  The USB uplink default route has metric 1000 (d2s-uplink.service) so Wi-Fi (600) wins.
+  Power save on by default: ~40 ms avg ping vs ~11 ms with it off.
+- TODO: stability over hours; L1SS/IA power saving; suspend; the
   WLAN host-wake gpa0-7 is unused.
 

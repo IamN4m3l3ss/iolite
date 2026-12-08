@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Mon, 7 Dec 2026 22:06:34 +0100
-Subject: [PATCH 29/34] phy: exynos9825-usbdrd: keep the USB3/DP combo PHY
+Subject: [PATCH 29/35] phy: exynos9825-usbdrd: keep the USB3/DP combo PHY
  isolated
 
 USB 2 only: a powered, untrained SuperSpeed PHY made USB 3 devices

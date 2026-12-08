@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Mon, 7 Dec 2026 17:04:24 +0100
-Subject: [PATCH 21/34] exynos9825-decon: check DPU power domain and clocks
+Subject: [PATCH 21/35] exynos9825-decon: check DPU power domain and clocks
  before reading anything
 
 PMU DPU_STATUS, then CMU_TOP's DPU bus gate, then the CMU_DPU bus, DECON,
