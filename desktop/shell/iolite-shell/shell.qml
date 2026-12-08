@@ -58,6 +58,11 @@ ShellRoot {
         function recents(): void { root.command("recents") }
         function quick(): void { root.command("quick") }
         function drawer(): void { root.command("drawer") }
+        // start an app by desktop id, the same way the drawer does
+        function launch(id: string): void {
+            const e = DesktopEntries.heuristicLookup(id)
+            if (e) e.execute()
+        }
     }
 
     NotificationServer {

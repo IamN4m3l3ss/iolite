@@ -7,6 +7,7 @@
  *
  * Env: IOLITE_DEBUG_FPS=1 logs committed frames per second every 5 s.
  */
+#define _DEFAULT_SOURCE		/* syscall() */
 #include <dirent.h>
 #include <getopt.h>
 #include <limits.h>
@@ -14,6 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/capability.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <wlr/types/wlr_compositor.h>
@@ -120,8 +124,26 @@ static void pick_drm_device(void)
 	wlr_log(WLR_INFO, "display: no known driver, letting wlroots choose");
 }
 
+/* pam_systemd gives sessions on a local seat an ambient CAP_WAKE_ALARM.
+ * Nothing here needs it, and every app would inherit it: bubblewrap then
+ * refuses to run ("Unexpected capabilities but not setuid"), so glycin's
+ * sandboxed image loaders fail and GTK apps (Firefox) abort on their first
+ * icon; it also closes the apps' /proc entries to the system monitor.
+ * Drop all capabilities before anything is spawned. */
+static void drop_capabilities(void)
+{
+	struct __user_cap_header_struct hdr = { .version = _LINUX_CAPABILITY_VERSION_3 };
+	struct __user_cap_data_struct data[2] = {0};
+
+	prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
+	if (syscall(SYS_capset, &hdr, data) < 0)
+		perror("capset");
+}
+
 int main(int argc, char **argv)
 {
+	drop_capabilities();
+
 	struct iol_server server = {0};
 	char *cmds[16];
 	int ncmds = 0, c;
