@@ -18,7 +18,11 @@ executable('iolite-wm',
   'src/main.c', 'src/output.c', 'src/view.c', 'src/layer.c',
   'src/input.c', 'src/shell.c', 'src/effects.c',
   server_src,
-  dependencies: [dependency('wlroots-0.20'), dependency('scenefx-0.5'),
+  # scenefx first: it defines the wlr_scene_* symbols again (with corners,
+  # blur, shadows) and the dynamic linker binds them to the first library
+  # that has them. wlroots first = plain wlroots scene nodes, which scenefx's
+  # own functions (corner radius, blur) then write past the end of.
+  dependencies: [dependency('scenefx-0.5'), dependency('wlroots-0.20'),
                  dependency('pixman-1'), dependency('wayland-server'),
                  dependency('xkbcommon'), cc.find_library('m')],
   install: true)

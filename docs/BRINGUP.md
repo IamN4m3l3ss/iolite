@@ -629,3 +629,24 @@ desktop on simpledrm (card0 simple-framebuffer, no backlight device, kmsg
 - TODO: stability over hours; L1SS/IA power saving; suspend; the
   WLAN host-wake gpa0-7 is unused.
 
+
+## Gestures and the scenefx link order (2026-12-08)
+
+- **Back:** pull in from the left or right edge (18 px strip, between the
+  status bar and the gesture bar, not over the on-screen keyboard). A bubble
+  follows the finger and turns violet past 64 px. iolite-wm sends `back` to
+  iolite-shell while home, the drawer, running apps, quick settings or the
+  power menu show; otherwise the focused app gets KEY_BACK through the
+  gpio-keys keyboard (XF86Back: Firefox, Qt `Key_Back`; Iolite.Theme `Page`
+  and the apps handle it).
+- **Drawer:** the app grid scrolls while it isn't at the top. Pulled down
+  from the top (or by the header), the whole drawer follows the finger and
+  closes past 20 % or on a fast flick, otherwise it springs back.
+- **scenefx must be linked before wlroots.** scenefx exports the
+  `wlr_scene_*` symbols again with bigger structs; with wlroots first in
+  DT_NEEDED every scene call bound to plain wlroots, and the scenefx-only
+  calls (corner radius, blur) wrote past the end of wlroots' nodes. The
+  rounded back bubble turned that into heap corruption (abort in free() on
+  the next exit). Blur regions only really render since this fix.
+- `desktop/tools/iolite-touch.c`: uinput touchscreen for injecting
+  tap/swipe/hold in panel pixels (`cc -O2 -o /usr/local/bin/iolite-touch`).

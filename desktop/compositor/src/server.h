@@ -144,6 +144,7 @@ struct iol_keyboard {
 	struct wl_list link;
 	struct iol_server *server;
 	struct wlr_keyboard *wlr_keyboard;
+	bool is_virtual;		/* an on-screen keyboard client's */
 	struct wl_listener modifiers, key, destroy;
 };
 

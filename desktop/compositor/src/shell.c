@@ -7,6 +7,10 @@
  *   - longer / slower swipe up           -> running apps
  *   - swipe sideways along the bar       -> previous / older app
  *   - tap the bar                        -> toggle the on-screen keyboard
+ * Back: pull in from the left or right screen edge (a bubble follows the
+ * finger, violet once far enough). The shell gets "back" while home, the
+ * drawer, running apps, quick settings or the power menu show; otherwise
+ * the focused app gets KEY_BACK (XF86Back: Firefox, Qt Key_Back).
  * The bar lifts a little (vertically only) while a swipe is in progress and
  * turns light once a swipe is far enough to open running apps.
  *
@@ -25,6 +29,7 @@
 #include <linux/input-event-codes.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #include <wlr/util/log.h>
 #include "shell.h"
@@ -41,6 +46,9 @@
 #define TAP_SLOP	8
 #define TAP_MS		300
 #define LIFT_MAX	12	/* the pill lifts at most this much */
+#define EDGE_W		18	/* back gesture: strip at the left / right edge */
+#define BACK_DIST	64	/* pull in at least this far for Back */
+#define BUBBLE		56	/* the bubble that follows the finger */
 #define KEYBOARD	"wvkbd-mobintl"
 #define SHELL_APP	"iolite-shell"
 
@@ -61,6 +69,12 @@ struct iol_shell {
 	uint32_t start_ms;
 	struct { double y; uint32_t ms; } samples[NSAMPLES];	/* for the release speed */
 	int nsamples;
+
+	/* back gesture from a screen edge */
+	int32_t edge_id;		/* touch id, -1 if none */
+	int edge_side;			/* +1 from the left edge, -1 from the right */
+	double edge_sx, edge_sy, edge_x, edge_y;
+	struct wlr_scene_rect *bubble;
 
 	struct wl_event_source *power_hold;	/* fires when the power key is held */
 	bool power_down;
@@ -197,6 +211,120 @@ static int power_held(void *data)
 	return 0;
 }
 
+/* ---- back gesture ---- */
+
+/* A shell surface that Back should close first (quick settings, power menu). */
+static bool shell_overlay_open(struct iol_server *server)
+{
+	struct iol_layer_surface *ls;
+	wl_list_for_each(ls, &server->layer_surfaces, link) {
+		const char *ns = ls->layer->namespace;
+		if (ls->mapped && ns && (!strcmp(ns, "iolite-quick") || !strcmp(ns, "iolite-power")))
+			return true;
+	}
+	return false;
+}
+
+/* Over a layer surface that isn't ours (the on-screen keyboard): its edge
+ * keys must keep working, so no back gesture there. */
+static bool over_foreign_layer(struct iol_server *server, double lx, double ly)
+{
+	struct iol_layer_surface *ls;
+	wl_list_for_each(ls, &server->layer_surfaces, link) {
+		const char *ns = ls->layer->namespace;
+		if (!ls->mapped || (ns && !strncmp(ns, "iolite-", 7)))
+			continue;
+		int x, y;
+		wlr_scene_node_coords(&ls->scene->tree->node, &x, &y);
+		if (lx >= x && ly >= y && lx < x + ls->layer->current.actual_width &&
+		    ly < y + ls->layer->current.actual_height)
+			return true;
+	}
+	return false;
+}
+
+static uint32_t now_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+/* KEY_BACK (XF86Back) to the focused app, through the hardware keyboard
+ * (gpio-keys, default keymap): on-screen keyboards bring their own keymap. */
+static void send_back_key(struct iol_server *server)
+{
+	struct iol_keyboard *kb;
+	struct wlr_keyboard *hw = NULL;
+	wl_list_for_each(kb, &server->keyboards, link)
+		if (!kb->is_virtual) { hw = kb->wlr_keyboard; break; }
+	if (!hw) {
+		wlr_log(WLR_INFO, "back: no hardware keyboard for KEY_BACK");
+		return;
+	}
+	struct wlr_keyboard *prev = wlr_seat_get_keyboard(server->seat);
+	uint32_t t = now_ms();
+	wlr_seat_set_keyboard(server->seat, hw);
+	wlr_seat_keyboard_notify_key(server->seat, t, KEY_BACK, WL_KEYBOARD_KEY_STATE_PRESSED);
+	wlr_seat_keyboard_notify_key(server->seat, t + 1, KEY_BACK, WL_KEYBOARD_KEY_STATE_RELEASED);
+	if (prev && prev != hw)
+		wlr_seat_set_keyboard(server->seat, prev);
+}
+
+static void do_back(struct iol_shell *sh)
+{
+	if (sh->home || shell_overlay_open(sh->server))
+		tell_home("back");
+	else
+		send_back_key(sh->server);
+}
+
+static void place_bubble(struct iol_shell *sh)
+{
+	struct wlr_box full;
+	output_get_full(sh->server, &full);
+	double in = (sh->edge_x - sh->edge_sx) * sh->edge_side;
+	if (in < 6) {
+		wlr_scene_node_set_enabled(&sh->bubble->node, false);
+		return;
+	}
+	double out = rubber(in, BUBBLE + 8);		/* how far it comes out */
+	int cx = sh->edge_side > 0 ? full.x - BUBBLE / 2 + (int)out
+				   : full.x + full.width + BUBBLE / 2 - (int)out;
+	wlr_scene_node_set_position(&sh->bubble->node, cx - BUBBLE / 2, (int)sh->edge_y - BUBBLE / 2);
+	wlr_scene_rect_set_color(sh->bubble, in >= BACK_DIST ? c_violet : c_light);
+	wlr_scene_node_set_enabled(&sh->bubble->node, true);
+}
+
+static bool edge_down(struct iol_shell *sh, int32_t id, double lx, double ly)
+{
+	struct iol_server *server = sh->server;
+	struct wlr_box full;
+	output_get_full(server, &full);
+	if (sh->edge_id >= 0 || sh->gesture_id >= 0)
+		return false;
+	if (ly < full.y + shell_reserved_top(server) || ly > full.y + full.height - HIT_H * 2)
+		return false;
+	bool left = lx < full.x + EDGE_W, right = lx > full.x + full.width - EDGE_W;
+	if ((!left && !right) || over_foreign_layer(server, lx, ly))
+		return false;
+	sh->edge_id = id;
+	sh->edge_side = left ? 1 : -1;
+	sh->edge_sx = sh->edge_x = lx;
+	sh->edge_sy = sh->edge_y = ly;
+	return true;
+}
+
+static void edge_end(struct iol_shell *sh, bool commit)
+{
+	double in = (sh->edge_x - sh->edge_sx) * sh->edge_side;
+	double dy = fabs(sh->edge_y - sh->edge_sy);
+	sh->edge_id = -1;
+	wlr_scene_node_set_enabled(&sh->bubble->node, false);
+	if (commit && in >= BACK_DIST && in > dy)
+		do_back(sh);
+}
+
 /* ---- hooks ---- */
 
 void shell_init(struct iol_server *server)
@@ -204,12 +332,16 @@ void shell_init(struct iol_server *server)
 	struct iol_shell *sh = calloc(1, sizeof(*sh));
 	sh->server = server;
 	sh->gesture_id = -1;
+	sh->edge_id = -1;
 	server->shell = sh;
 	sh->power_hold = wl_event_loop_add_timer(wl_display_get_event_loop(server->display),
 						 power_held, sh);
 
 	sh->background = wlr_scene_rect_create(server->layers[IOL_LAYER_SHELL_BACK], 0, 0, c_background);
 	sh->pill = wlr_scene_rect_create(server->layers[IOL_LAYER_SHELL_FRONT], BAR_W, BAR_H, c_violet);
+	sh->bubble = wlr_scene_rect_create(server->layers[IOL_LAYER_SHELL_FRONT], BUBBLE, BUBBLE, c_light);
+	wlr_scene_rect_set_corner_radius(sh->bubble, BUBBLE / 2);
+	wlr_scene_node_set_enabled(&sh->bubble->node, false);
 	show_home(sh, true);		/* start on the home screen */
 }
 
@@ -293,6 +425,9 @@ bool shell_touch_down(struct iol_server *server, int32_t id, double lx, double l
 	output_get_full(server, &full);
 	double cx = full.x + full.width / 2.0;
 
+	if (edge_down(sh, id, lx, ly))
+		return true;
+
 	if (sh->gesture_id >= 0 || ly < full.y + full.height - HIT_H ||
 	    lx < cx - BAR_W / 2.0 - HIT_PAD_X || lx > cx + BAR_W / 2.0 + HIT_PAD_X)
 		return false;
@@ -309,6 +444,12 @@ void shell_touch_motion(struct iol_server *server, int32_t id, double lx, double
 			uint32_t time_msec)
 {
 	struct iol_shell *sh = server->shell;
+	if (id == sh->edge_id) {
+		sh->edge_x = lx;
+		sh->edge_y = ly;
+		place_bubble(sh);
+		return;
+	}
 	if (id != sh->gesture_id)
 		return;
 	sh->x = lx;
@@ -323,6 +464,10 @@ void shell_touch_motion(struct iol_server *server, int32_t id, double lx, double
 void shell_touch_up(struct iol_server *server, int32_t id, uint32_t time_msec)
 {
 	struct iol_shell *sh = server->shell;
+	if (id == sh->edge_id) {
+		edge_end(sh, true);
+		return;
+	}
 	if (id != sh->gesture_id)
 		return;
 
@@ -348,6 +493,8 @@ void shell_touch_up(struct iol_server *server, int32_t id, uint32_t time_msec)
 void shell_touch_cancel(struct iol_server *server, int32_t id)
 {
 	struct iol_shell *sh = server->shell;
+	if (id == sh->edge_id)
+		edge_end(sh, false);
 	if (id == sh->gesture_id) {
 		sh->gesture_id = -1;
 		place_pill(sh, 0);

@@ -94,6 +94,7 @@ static void new_keyboard(struct iol_server *server, struct wlr_input_device *dev
 	struct iol_keyboard *kb = calloc(1, sizeof(*kb));
 	kb->server = server;
 	kb->wlr_keyboard = wk;
+	kb->is_virtual = virtual;
 
 	if (!virtual) {
 		struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);

@@ -91,6 +91,13 @@ PanelWindow {
         drawerAnim.restart()
         shell.view = "drawer"
     }
+    // after a pull on the open drawer: close if pulled far or fast enough
+    function settleDrawer(speed) {
+        if (drawerPos < 0.8 || speed > 0.6)
+            closeDrawer()
+        else
+            openDrawer()
+    }
     function closeDrawer() {
         drawerAnim.to = 0
         drawerAnim.duration = 300
@@ -314,15 +321,40 @@ PanelWindow {
                 text: "close"
                 size: 22
                 color: Theme.m3onSurfaceVariant
-                MouseArea { anchors.fill: parent; anchors.margins: -10; onClicked: search.text = "" }
-            }
-            MouseArea {
-                anchors.fill: parent
-                anchors.rightMargin: 44
-                onClicked: { search.forceActiveFocus(); System.showKeyboard() }
             }
         }
 
+        // the header (handle, search) drags the drawer too
+        Item {
+            z: 2
+            width: parent.width
+            height: 90
+            TapHandler {
+                onTapped: (pt) => {
+                    if (search.text !== "" && pt.position.x > searchBox.x + searchBox.width - 56)
+                        search.text = ""
+                    else {
+                        search.forceActiveFocus()
+                        System.showKeyboard()
+                    }
+                }
+            }
+            DragHandler {
+                id: headerDrag
+                target: null
+                xAxis.enabled: false
+                grabPermissions: PointerHandler.CanTakeOverFromAnything
+                onTranslationChanged: if (active) {
+                    drawerAnim.stop()
+                    home.dragging = true
+                    home.drawerPos = Math.max(0, Math.min(1, 1 - translation.y / (home.height * 0.6)))
+                }
+                onActiveChanged: if (!active && home.dragging) {
+                    home.dragging = false
+                    home.settleDrawer(centroid.velocity.y / 1000)
+                }
+            }
+        }
         GridView {
             id: grid
             anchors.top: searchBox.bottom
@@ -334,8 +366,35 @@ PanelWindow {
             cellHeight: 104
             clip: true
             model: home.shownApps
+            // past the top the apps stay put and the pull moves the whole
+            // drawer instead (verticalOvershoot), then it settles open/closed
             boundsBehavior: Flickable.DragOverBounds
+            boundsMovement: Flickable.StopAtBounds
             bottomMargin: 30
+            // the finger, seen passively while the grid owns the drag
+            property real pullStartY: 0
+            property real pullSpeed: 0      // px/ms, + = downwards
+            function followFinger() {
+                const fy = finger.point.scenePosition.y
+                if (!home.dragging) {
+                    pullStartY = fy
+                    drawerAnim.stop()
+                    home.dragging = true
+                }
+                pullSpeed = finger.point.velocity.y / 1000
+                home.drawerPos = Math.max(0, Math.min(1, 1 - (fy - pullStartY) / (home.height * 0.6)))
+            }
+            onVerticalOvershootChanged: if (draggingVertically && verticalOvershoot < 0) followFinger()
+            onDraggingVerticallyChanged: if (!draggingVertically && home.dragging) {
+                home.dragging = false
+                home.settleDrawer(pullSpeed)
+                pullSpeed = 0
+            }
+            PointHandler {
+                id: finger
+                target: null
+                onPointChanged: if (grid.draggingVertically && home.dragging) grid.followFinger()
+            }
             delegate: Item {
                 required property var modelData
                 required property int index
@@ -350,8 +409,6 @@ PanelWindow {
                     onHeld: home.togglePin(parent.modelData.id)
                 }
             }
-            // pulled down past the top: back home
-            onDragEnded: if (contentY < originY - 90) home.closeDrawer()
         }
     }
 
