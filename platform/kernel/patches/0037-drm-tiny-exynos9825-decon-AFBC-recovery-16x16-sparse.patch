@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Tue, 8 Dec 2026 22:40:35 +0100
+Subject: [PATCH 37/37] drm/tiny: exynos9825-decon: AFBC recovery, 16x16 sparse
+ by default
+
+The IDMA's AFBC recovery count resets to 0x7fffffff: a frame the decoder
+cannot read stalled DECON until reboot. Map the DPU DMA common block
+(new 'dma-com' reg) and set it like Samsung (ACLK in kHz), and enable
+IDMA recovery for AFBC frames; errors are reported once and cleared.
+
+Panel test (afbc-test): only AFBC 16x16 sparse decodes correctly. YTR
+gives wrong colours, split/32x8/tiled trigger recovery every frame. So
+offer 16x16 sparse by default: iolite-wm now scans out compressed
+buffers, GPU work while scrolling -26 %, compositor -32 %.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/exynos/exynos9825-d2s.dts |  5 ++-
+ drivers/gpu/drm/tiny/exynos9825-decon.c       | 42 ++++++++++++++++---
+ 2 files changed, 39 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+index f9b8d9864..d7cc330f7 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9825-d2s.dts
+@@ -171,8 +171,9 @@ display-controller@19030000 {
+ 		      <0x0 0x19071000 0x1000>,
+ 		      <0x0 0x19080000 0x300>,
+ 		      <0x0 0x19002000 0x1000>,
+-		      <0x0 0x1a242000 0x1000>;
+-		reg-names = "decon", "idma-gf0", "dsim", "cmu-dpu", "cmu-top";
++		      <0x0 0x1a242000 0x1000>,
++		      <0x0 0x19070000 0x110>;
++		reg-names = "decon", "idma-gf0", "dsim", "cmu-dpu", "cmu-top", "dma-com";
+ 		samsung,pmu-syscon = <&pmu_system_controller>;
+ 		interrupts = <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH>;
+ 		width-mm = <71>;
+diff --git a/drivers/gpu/drm/tiny/exynos9825-decon.c b/drivers/gpu/drm/tiny/exynos9825-decon.c
+index f8b842b12..4b75e5cbf 100644
+--- a/drivers/gpu/drm/tiny/exynos9825-decon.c
++++ b/drivers/gpu/drm/tiny/exynos9825-decon.c
+@@ -98,10 +98,17 @@
+ #define IDMA_IN_BASE_ADDR_Y		0x0040
+ #define IDMA_IN_BASE_ADDR_C		0x0044
+ #define IDMA_IRQ			0x0004
+-#define IDMA_IRQ_ERRORS			(BIT(25) | BIT(23) | BIT(21) | BIT(19) | BIT(17))
++#define IDMA_IRQ_ERRORS			(BIT(25) | BIT(23) | BIT(22) | BIT(21) | BIT(19) | BIT(17))
+ #define IDMA_AFBC_EN			BIT(7)
+ #define IDMA_BLOCK_EN			BIT(3)
+ #define IDMA_CFG_ERR_STATE		0x0870
++#define IDMA_RECOVERY_CTRL		0x005c
++#define IDMA_RECOVERY_EN		BIT(0)
++#define IDMA_IRQ_RECOVERY		BIT(22)
++/* DPU DMA common block (0x19070000, same clocks as the IDMA) */
++#define DMA_RECOVERY_NUM_CTRL		0x0080
++/* Samsung sets the ACLK rate in kHz (cycles per ms) */
++#define DMA_RECOVERY_NUM		663000
+ 
+ /* DSIM0 (cal_9820/regs-dsim.h) */
+ #define DSIM_PKTHDR			0x0058
+@@ -160,6 +167,7 @@ struct decon {
+ 
+ 	void __iomem *regs;
+ 	void __iomem *idma;
++	void __iomem *dma_com;		/* optional; without it no AFBC */
+ 	void __iomem *dsim;
+ 	unsigned int win;
+ 	int irq;
+@@ -212,9 +220,14 @@ static const u64 decon_afbc_mods[] = {	/* the ones panfrost renders (Mali-G76) *
+ 	DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 | AFBC_FORMAT_MOD_SPARSE | AFBC_FORMAT_MOD_TILED | AFBC_FORMAT_MOD_SC | AFBC_FORMAT_MOD_YTR),
+ };
+ 
+-static unsigned int afbc;
++/*
++ * Tested on the panel (platform/tools/afbc-test, 2026-12-08): only 16x16
++ * sparse decodes. YTR shows wrong colours (no inverse transform), split,
++ * 32x8 and tiled layouts make the IDMA give up (recovery) every frame.
++ */
++static unsigned int afbc = BIT(0);
+ module_param(afbc, uint, 0644);
+-MODULE_PARM_DESC(afbc, "AFBC layouts accepted for scanout, bit n = candidate n (default: 0, linear only)");
++MODULE_PARM_DESC(afbc, "AFBC layouts accepted for scanout, bit n = candidate n (default: 1, 16x16 sparse)");
+ 
+ static inline struct decon *to_decon(struct drm_device *drm)
+ {
+@@ -424,7 +437,8 @@ static int decon_plane_check(struct drm_plane *plane, struct drm_atomic_commit *
+ 	if (fb->modifier == DRM_FORMAT_MOD_LINEAR &&
+ 	    (fb->pitches[0] % 4 || fb->pitches[0] / 4 > 0xffff))
+ 		return -EINVAL;
+-	if (fb->modifier != DRM_FORMAT_MOD_LINEAR && (fb->width % 32 || fb->height % 16))
++	if (fb->modifier != DRM_FORMAT_MOD_LINEAR &&
++	    (!dc->dma_com || fb->width % 32 || fb->height % 16))
+ 		return -EINVAL;
+ 	if (upper_32_bits(drm_fb_dma_get_gem_addr(fb, plane_state, 0)))
+ 		return -EINVAL;
+@@ -465,6 +479,11 @@ static void decon_plane_update(struct drm_plane *plane, struct drm_atomic_commit
+ 	} else {
+ 		in_con |= IDMA_AFBC_EN;
+ 		src_size = (fb->height << 16) | fb->width;
++		/*
++		 * Like Samsung: with recovery a frame the decoder cannot read is
++		 * ended (IRQ bit 22) instead of stalling DECON for good.
++		 */
++		writel(IDMA_RECOVERY_EN, dc->idma + IDMA_RECOVERY_CTRL);
+ 		WRITE_ONCE(dc->afbc_watch, 3);
+ 	}
+ 	decon_scanout(dc, lower_32_bits(addr), in_con, src_size);
+@@ -650,9 +669,11 @@ static irqreturn_t decon_irq(int irq, void *data)
+ 		u32 irq_st = readl(dc->idma + IDMA_IRQ);
+ 		u32 cfg = readl(dc->idma + IDMA_CFG_ERR_STATE) & 0x7ff;
+ 
+-		if ((irq_st & IDMA_IRQ_ERRORS) || cfg)
++		if ((irq_st & IDMA_IRQ_ERRORS) || cfg) {
+ 			drm_err_ratelimited(&dc->drm, "AFBC: IDMA_IRQ 0x%08x CFG_ERR 0x%03x\n",
+ 					     irq_st, cfg);
++			writel(irq_st & IDMA_IRQ_ERRORS, dc->idma + IDMA_IRQ);	/* W1C */
++		}
+ 		WRITE_ONCE(dc->afbc_watch, dc->afbc_watch - 1);
+ 	}
+ 	return IRQ_HANDLED;
+@@ -840,7 +861,7 @@ static int decon_read_boot_state(struct device *dev, void __iomem *regs,
+ static int decon_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+-	void __iomem *regs, *idma, *dsim;
++	void __iomem *regs, *idma, *dma_com, *dsim;
+ 	struct boot_state bs;
+ 	struct drm_device *drm;
+ 	bool dsim_ok = false;
+@@ -856,6 +877,9 @@ static int decon_probe(struct platform_device *pdev)
+ 	idma = devm_platform_ioremap_resource_byname(pdev, "idma-gf0");
+ 	if (IS_ERR(idma))
+ 		return PTR_ERR(idma);
++	dma_com = devm_platform_ioremap_resource_byname(pdev, "dma-com");
++	if (IS_ERR(dma_com))
++		dma_com = NULL;
+ 	dsim = devm_platform_ioremap_resource_byname(pdev, "dsim");
+ 	if (IS_ERR(dsim))
+ 		dsim = NULL;		/* no brightness / on-off then */
+@@ -897,6 +921,12 @@ static int decon_probe(struct platform_device *pdev)
+ 	dc->regs = regs;
+ 	dc->idma = idma;
+ 	dc->dsim = dsim;
++	if (dma_com) {
++		dc->dma_com = dma_com;
++		dev_info(dev, "AFBC recovery count 0x%08x -> %u\n",
++			 readl(dma_com + DMA_RECOVERY_NUM_CTRL), DMA_RECOVERY_NUM);
++		writel(DMA_RECOVERY_NUM, dma_com + DMA_RECOVERY_NUM_CTRL);
++	}
+ 	dc->irq = irq;
+ 	dc->win = bs.win;
+ 	dc->width = bs.width;

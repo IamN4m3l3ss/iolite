@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Mon, 7 Dec 2026 21:58:58 +0100
-Subject: [PATCH 28/35] phy: exynos9825-usbdrd: read-modify-write the HS tune
+Subject: [PATCH 28/37] phy: exynos9825-usbdrd: read-modify-write the HS tune
 
 The vendor changes only the fields the board tune lists and keeps the
 defaults of the rest (tx_rise, hsxv, tx_fsls, otg). Writing the whole

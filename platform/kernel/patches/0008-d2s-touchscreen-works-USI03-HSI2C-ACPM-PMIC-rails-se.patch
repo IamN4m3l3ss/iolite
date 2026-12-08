@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Sun, 6 Dec 2026 21:21:07 +0100
-Subject: [PATCH 08/35] d2s: touchscreen works (USI03 HSI2C, ACPM PMIC rails,
+Subject: [PATCH 08/37] d2s: touchscreen works (USI03 HSI2C, ACPM PMIC rails,
  sec_ts power-on timing)
 
 - USI03 of PERIC0 described with exynos850-usi, HSI2C as exynosautov9

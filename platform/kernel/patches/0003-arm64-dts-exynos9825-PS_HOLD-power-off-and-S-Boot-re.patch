@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Sat, 5 Dec 2026 23:42:36 +0100
-Subject: [PATCH 03/35] arm64: dts: exynos9825: PS_HOLD power-off and S-Boot
+Subject: [PATCH 03/37] arm64: dts: exynos9825: PS_HOLD power-off and S-Boot
  reboot modes
 
 Values taken from Samsung's 4.14 kernel for the N975F (disassembled

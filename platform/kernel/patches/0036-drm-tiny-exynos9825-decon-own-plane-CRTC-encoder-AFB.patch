@@ -1,0 +1,380 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: d2s <d2s@localhost>
+Date: Tue, 8 Dec 2026 22:26:24 +0100
+Subject: [PATCH 36/37] drm/tiny: exynos9825-decon: own plane/CRTC/encoder,
+ AFBC scanout
+
+Drop the simple-display-pipe: its plane only offers linear buffers. The
+driver now has its own primary plane, CRTC and DSI encoder (same
+behaviour), and the plane offers the AFBC layouts panfrost renders on
+the Mali-G76. The GF0 IDMA decodes AFBC (IN_CON bit 7, header address
+in BASE_ADDR_Y and _C, full size in SRC_SIZE), but which layouts it
+reads is not in the registers: the 'afbc' parameter (bit n = candidate
+n) selects the accepted ones, default none. After an AFBC flip the IRQ
+handler checks the IDMA for AFBC/config errors for a few frames.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/tiny/exynos9825-decon.c | 218 +++++++++++++++++++-----
+ 1 file changed, 174 insertions(+), 44 deletions(-)
+
+diff --git a/drivers/gpu/drm/tiny/exynos9825-decon.c b/drivers/gpu/drm/tiny/exynos9825-decon.c
+index 98ab02bc8..f8b842b12 100644
+--- a/drivers/gpu/drm/tiny/exynos9825-decon.c
++++ b/drivers/gpu/drm/tiny/exynos9825-decon.c
+@@ -10,6 +10,7 @@
+  *
+  *  - page flips: write the new buffer's address into the GF0 IDMA and
+  *    request a shadow update (zero copy, no CPU blit like simpledrm)
++ *  - AFBC: the IDMA can read Mali's compressed buffers (see `afbc`)
+  *  - vblank: DECON's frame-start interrupt (one per panel TE, 60 Hz)
+  *  - panel self-refresh: the TE trigger is masked while nothing changes
+  *  - brightness / on-off: DCS packets over DSIM0 (AOR register 0xB1)
+@@ -47,6 +48,7 @@
+ #include <linux/regmap.h>
+ 
+ #include <drm/clients/drm_client_setup.h>
++#include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_helper.h>
+ #include <drm/drm_connector.h>
+ #include <drm/drm_damage_helper.h>
+@@ -94,6 +96,12 @@
+ #define IDMA_SRC_SIZE			0x0010
+ #define IDMA_IMG_SIZE			0x0018
+ #define IDMA_IN_BASE_ADDR_Y		0x0040
++#define IDMA_IN_BASE_ADDR_C		0x0044
++#define IDMA_IRQ			0x0004
++#define IDMA_IRQ_ERRORS			(BIT(25) | BIT(23) | BIT(21) | BIT(19) | BIT(17))
++#define IDMA_AFBC_EN			BIT(7)
++#define IDMA_BLOCK_EN			BIT(3)
++#define IDMA_CFG_ERR_STATE		0x0870
+ 
+ /* DSIM0 (cal_9820/regs-dsim.h) */
+ #define DSIM_PKTHDR			0x0058
+@@ -145,7 +153,9 @@
+ 
+ struct decon {
+ 	struct drm_device drm;
+-	struct drm_simple_display_pipe pipe;
++	struct drm_plane plane;
++	struct drm_crtc crtc;
++	struct drm_encoder encoder;
+ 	struct drm_connector connector;
+ 
+ 	void __iomem *regs;
+@@ -166,6 +176,8 @@ struct decon {
+ 	bool trig_vblank;		/* someone waits for vblank: keep TE on */
+ 	bool trig_masked;
+ 
++	unsigned int afbc_watch;	/* frames to check the IDMA for AFBC errors */
++
+ 	void *boot_fb;			/* S-Boot's framebuffer, for disable */
+ 	u32 boot_base, boot_in_con, boot_src_size;
+ };
+@@ -184,6 +196,26 @@ static bool psr = true;
+ module_param(psr, bool, 0644);
+ MODULE_PARM_DESC(psr, "panel self-refresh: send frames only when the picture changes (default: 1)");
+ 
++/*
++ * AFBC (Arm frame buffer compression, what Mali renders into): the GF0 IDMA
++ * decodes it (IN_CON bit 7; Samsung's dpu20 DT gives GF0 the AFBC attribute).
++ * Which AFBC layouts it reads is not in the registers, so the candidates are
++ * listed here and `afbc` picks the ones offered (bit n = decon_afbc_mods[n]).
++ */
++static const u64 decon_afbc_mods[] = {	/* the ones panfrost renders (Mali-G76) */
++	DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 | AFBC_FORMAT_MOD_SPARSE),
++	DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 | AFBC_FORMAT_MOD_SPARSE | AFBC_FORMAT_MOD_YTR),
++	DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 | AFBC_FORMAT_MOD_SPARSE | AFBC_FORMAT_MOD_SPLIT),
++	DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_32x8 | AFBC_FORMAT_MOD_SPARSE | AFBC_FORMAT_MOD_SPLIT),
++	DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_32x8 | AFBC_FORMAT_MOD_SPARSE | AFBC_FORMAT_MOD_SPLIT | AFBC_FORMAT_MOD_YTR),
++	DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 | AFBC_FORMAT_MOD_SPARSE | AFBC_FORMAT_MOD_TILED | AFBC_FORMAT_MOD_SC),
++	DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 | AFBC_FORMAT_MOD_SPARSE | AFBC_FORMAT_MOD_TILED | AFBC_FORMAT_MOD_SC | AFBC_FORMAT_MOD_YTR),
++};
++
++static unsigned int afbc;
++module_param(afbc, uint, 0644);
++MODULE_PARM_DESC(afbc, "AFBC layouts accepted for scanout, bit n = candidate n (default: 0, linear only)");
++
+ static inline struct decon *to_decon(struct drm_device *drm)
+ {
+ 	return container_of(drm, struct decon, drm);
+@@ -350,19 +382,35 @@ static void decon_scanout(struct decon *dc, u32 base, u32 in_con, u32 src_size)
+ 	writel(in_con, dc->idma + IDMA_IN_CON);
+ 	writel(src_size, dc->idma + IDMA_SRC_SIZE);
+ 	writel(base, dc->idma + IDMA_IN_BASE_ADDR_Y);
++	writel(base, dc->idma + IDMA_IN_BASE_ADDR_C);	/* AFBC: the header, like Y */
+ 	writel(DECON_SHADOW_GLOBAL | BIT(dc->win), dc->regs + DECON_SHADOW_REG_UPDATE_REQ);
+ }
+ 
+ /* --------------------------------------------------------------- KMS */
+ 
+-static int decon_pipe_check(struct drm_simple_display_pipe *pipe,
+-			    struct drm_plane_state *plane_state,
+-			    struct drm_crtc_state *crtc_state)
++static bool decon_format_mod_supported(struct drm_plane *plane, u32 format, u64 modifier)
+ {
+-	struct decon *dc = to_decon(pipe->crtc.dev);
++	unsigned int i;
++
++	if (modifier == DRM_FORMAT_MOD_LINEAR)
++		return true;
++	for (i = 0; i < ARRAY_SIZE(decon_afbc_mods); i++)
++		if (decon_afbc_mods[i] == modifier)
++			return READ_ONCE(afbc) & BIT(i);
++	return false;
++}
++
++static int decon_plane_check(struct drm_plane *plane, struct drm_atomic_commit *state)
++{
++	struct drm_plane_state *plane_state = drm_atomic_get_new_plane_state(state, plane);
++	struct decon *dc = to_decon(plane->dev);
+ 	struct drm_framebuffer *fb = plane_state->fb;
++	struct drm_crtc_state *crtc_state;
+ 	int ret;
+ 
++	if (!plane_state->crtc)
++		return 0;
++	crtc_state = drm_atomic_get_new_crtc_state(state, plane_state->crtc);
+ 	ret = drm_atomic_helper_check_plane_state(plane_state, crtc_state,
+ 						  DRM_PLANE_NO_SCALING, DRM_PLANE_NO_SCALING,
+ 						  false, false);
+@@ -371,8 +419,12 @@ static int decon_pipe_check(struct drm_simple_display_pipe *pipe,
+ 
+ 	/* one full-screen window, 32-bit pixels, 32-bit DMA address */
+ 	if (plane_state->src.x1 || plane_state->src.y1 ||
+-	    fb->width < dc->width || fb->height < dc->height ||
+-	    fb->pitches[0] % 4 || fb->pitches[0] / 4 > 0xffff)
++	    fb->width < dc->width || fb->height < dc->height)
++		return -EINVAL;
++	if (fb->modifier == DRM_FORMAT_MOD_LINEAR &&
++	    (fb->pitches[0] % 4 || fb->pitches[0] / 4 > 0xffff))
++		return -EINVAL;
++	if (fb->modifier != DRM_FORMAT_MOD_LINEAR && (fb->width % 32 || fb->height % 16))
+ 		return -EINVAL;
+ 	if (upper_32_bits(drm_fb_dma_get_gem_addr(fb, plane_state, 0)))
+ 		return -EINVAL;
+@@ -395,24 +447,35 @@ static u32 decon_idma_format(u32 fourcc)
+ 	}
+ }
+ 
+-static void decon_pipe_update(struct drm_simple_display_pipe *pipe,
+-			      struct drm_plane_state *old_state)
++static void decon_plane_update(struct drm_plane *plane, struct drm_atomic_commit *state)
+ {
+-	struct decon *dc = to_decon(pipe->crtc.dev);
+-	struct drm_plane_state *state = pipe->plane.state;
+-	struct drm_crtc *crtc = &pipe->crtc;
++	struct drm_plane_state *new = drm_atomic_get_new_plane_state(state, plane);
++	struct decon *dc = to_decon(plane->dev);
++	struct drm_framebuffer *fb = new->fb;
++	dma_addr_t addr;
++	u32 in_con, src_size;
++
++	if (!fb || !new->visible)
++		return;
++	addr = drm_fb_dma_get_gem_addr(fb, new, 0);
++	in_con = (dc->boot_in_con & ~(IDMA_IMG_FORMAT | IDMA_AFBC_EN | IDMA_BLOCK_EN)) |
++		 FIELD_PREP(IDMA_IMG_FORMAT, decon_idma_format(fb->format->format));
++	if (fb->modifier == DRM_FORMAT_MOD_LINEAR) {
++		src_size = (dc->height << 16) | (fb->pitches[0] / 4);
++	} else {
++		in_con |= IDMA_AFBC_EN;
++		src_size = (fb->height << 16) | fb->width;
++		WRITE_ONCE(dc->afbc_watch, 3);
++	}
++	decon_scanout(dc, lower_32_bits(addr), in_con, src_size);
++}
++
++static void decon_crtc_flush(struct drm_crtc *crtc, struct drm_atomic_commit *state)
++{
++	struct decon *dc = to_decon(crtc->dev);
+ 	struct drm_pending_vblank_event *event;
+-	struct drm_framebuffer *fb = state->fb;
+ 	unsigned long flags;
+ 
+-	if (fb && state->visible) {
+-		dma_addr_t addr = drm_fb_dma_get_gem_addr(fb, state, 0);
+-		u32 fmt = decon_idma_format(fb->format->format);
+-
+-		decon_scanout(dc, lower_32_bits(addr),
+-			      (dc->boot_in_con & ~IDMA_IMG_FORMAT) | FIELD_PREP(IDMA_IMG_FORMAT, fmt),
+-			      (dc->height << 16) | (fb->pitches[0] / 4));
+-	}
+ 	decon_trig_kick(dc, 2);
+ 
+ 	event = crtc->state->event;
+@@ -428,17 +491,26 @@ static void decon_pipe_update(struct drm_simple_display_pipe *pipe,
+ 	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
+ }
+ 
+-static void decon_pipe_enable(struct drm_simple_display_pipe *pipe,
+-			      struct drm_crtc_state *crtc_state,
+-			      struct drm_plane_state *plane_state)
++static int decon_crtc_check(struct drm_crtc *crtc, struct drm_atomic_commit *state)
+ {
+-	struct decon *dc = to_decon(pipe->crtc.dev);
++	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
++	int ret;
++
++	ret = drm_atomic_helper_check_crtc_primary_plane(crtc_state);
++	if (ret)
++		return ret;
++	return drm_atomic_add_affected_planes(state, crtc);
++}
++
++static void decon_crtc_enable(struct drm_crtc *crtc, struct drm_atomic_commit *state)
++{
++	struct decon *dc = to_decon(crtc->dev);
+ 	const struct drm_vblank_crtc_config config = {
+ 		.offdelay_ms = 5000,
+ 		.disable_immediate = true,
+ 	};
+ 
+-	drm_crtc_vblank_on_config(&pipe->crtc, &config);
++	drm_crtc_vblank_on_config(crtc, &config);
+ 	mutex_lock(&dc->dsi_lock);
+ 	s6e3ha9_set_display_locked(dc, true);
+ 	if (dc->bl)
+@@ -447,11 +519,11 @@ static void decon_pipe_enable(struct drm_simple_display_pipe *pipe,
+ }
+ 
+ /* Screen off: panel display off, and back to a cleared boot framebuffer. */
+-static void decon_pipe_disable(struct drm_simple_display_pipe *pipe)
++static void decon_crtc_disable(struct drm_crtc *crtc, struct drm_atomic_commit *state)
+ {
+-	struct decon *dc = to_decon(pipe->crtc.dev);
++	struct decon *dc = to_decon(crtc->dev);
+ 
+-	drm_crtc_vblank_off(&pipe->crtc);
++	drm_crtc_vblank_off(crtc);
+ 	mutex_lock(&dc->dsi_lock);
+ 	s6e3ha9_set_display_locked(dc, false);
+ 	mutex_unlock(&dc->dsi_lock);
+@@ -461,9 +533,9 @@ static void decon_pipe_disable(struct drm_simple_display_pipe *pipe)
+ 	decon_trig_kick(dc, 2);
+ }
+ 
+-static int decon_pipe_enable_vblank(struct drm_simple_display_pipe *pipe)
++static int decon_crtc_enable_vblank(struct drm_crtc *crtc)
+ {
+-	struct decon *dc = to_decon(pipe->crtc.dev);
++	struct decon *dc = to_decon(crtc->dev);
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&dc->trig_lock, flags);
+@@ -473,9 +545,9 @@ static int decon_pipe_enable_vblank(struct drm_simple_display_pipe *pipe)
+ 	return 0;
+ }
+ 
+-static void decon_pipe_disable_vblank(struct drm_simple_display_pipe *pipe)
++static void decon_crtc_disable_vblank(struct drm_crtc *crtc)
+ {
+-	struct decon *dc = to_decon(pipe->crtc.dev);
++	struct decon *dc = to_decon(crtc->dev);
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&dc->trig_lock, flags);
+@@ -483,13 +555,38 @@ static void decon_pipe_disable_vblank(struct drm_simple_display_pipe *pipe)
+ 	spin_unlock_irqrestore(&dc->trig_lock, flags);
+ }
+ 
+-static const struct drm_simple_display_pipe_funcs decon_pipe_funcs = {
+-	.check = decon_pipe_check,
+-	.update = decon_pipe_update,
+-	.enable = decon_pipe_enable,
+-	.disable = decon_pipe_disable,
+-	.enable_vblank = decon_pipe_enable_vblank,
+-	.disable_vblank = decon_pipe_disable_vblank,
++static const struct drm_plane_funcs decon_plane_funcs = {
++	.update_plane = drm_atomic_helper_update_plane,
++	.disable_plane = drm_atomic_helper_disable_plane,
++	.destroy = drm_plane_cleanup,
++	.reset = drm_atomic_helper_plane_reset,
++	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
++	.format_mod_supported = decon_format_mod_supported,
++};
++
++static const struct drm_plane_helper_funcs decon_plane_helper_funcs = {
++	.prepare_fb = drm_gem_plane_helper_prepare_fb,
++	.atomic_check = decon_plane_check,
++	.atomic_update = decon_plane_update,
++};
++
++static const struct drm_crtc_funcs decon_crtc_funcs = {
++	.reset = drm_atomic_helper_crtc_reset,
++	.destroy = drm_crtc_cleanup,
++	.set_config = drm_atomic_helper_set_config,
++	.page_flip = drm_atomic_helper_page_flip,
++	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
++	.enable_vblank = decon_crtc_enable_vblank,
++	.disable_vblank = decon_crtc_disable_vblank,
++};
++
++static const struct drm_crtc_helper_funcs decon_crtc_helper_funcs = {
++	.atomic_check = decon_crtc_check,
++	.atomic_flush = decon_crtc_flush,
++	.atomic_enable = decon_crtc_enable,
++	.atomic_disable = decon_crtc_disable,
+ };
+ 
+ static const u32 decon_formats[] = {
+@@ -545,8 +642,19 @@ static irqreturn_t decon_irq(int irq, void *data)
+ 		return IRQ_NONE;
+ 	writel(pend, dc->regs + DECON_INTERRUPT_PENDING);
+ 
+-	drm_crtc_handle_vblank(&dc->pipe.crtc);
++	drm_crtc_handle_vblank(&dc->crtc);
+ 	decon_trig_idle(dc);
++
++	/* a new AFBC buffer: did the IDMA decode it? (read-only; IDMA is up) */
++	if (READ_ONCE(dc->afbc_watch)) {
++		u32 irq_st = readl(dc->idma + IDMA_IRQ);
++		u32 cfg = readl(dc->idma + IDMA_CFG_ERR_STATE) & 0x7ff;
++
++		if ((irq_st & IDMA_IRQ_ERRORS) || cfg)
++			drm_err_ratelimited(&dc->drm, "AFBC: IDMA_IRQ 0x%08x CFG_ERR 0x%03x\n",
++					     irq_st, cfg);
++		WRITE_ONCE(dc->afbc_watch, dc->afbc_watch - 1);
++	}
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -832,11 +940,33 @@ static int decon_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = drm_simple_display_pipe_init(drm, &dc->pipe, &decon_pipe_funcs, decon_formats,
+-					   ARRAY_SIZE(decon_formats), NULL, &dc->connector);
++	{
++		u64 mods[ARRAY_SIZE(decon_afbc_mods) + 2];
++
++		mods[0] = DRM_FORMAT_MOD_LINEAR;
++		memcpy(&mods[1], decon_afbc_mods, sizeof(decon_afbc_mods));
++		mods[ARRAY_SIZE(mods) - 1] = DRM_FORMAT_MOD_INVALID;
++		ret = drm_universal_plane_init(drm, &dc->plane, 0, &decon_plane_funcs,
++					       decon_formats, ARRAY_SIZE(decon_formats), mods,
++					       DRM_PLANE_TYPE_PRIMARY, NULL);
++	}
++	if (ret)
++		return ret;
++	drm_plane_helper_add(&dc->plane, &decon_plane_helper_funcs);
++	drm_plane_enable_fb_damage_clips(&dc->plane);
++
++	ret = drm_crtc_init_with_planes(drm, &dc->crtc, &dc->plane, NULL, &decon_crtc_funcs, NULL);
++	if (ret)
++		return ret;
++	drm_crtc_helper_add(&dc->crtc, &decon_crtc_helper_funcs);
++
++	ret = drm_simple_encoder_init(drm, &dc->encoder, DRM_MODE_ENCODER_DSI);
++	if (ret)
++		return ret;
++	dc->encoder.possible_crtcs = drm_crtc_mask(&dc->crtc);
++	ret = drm_connector_attach_encoder(&dc->connector, &dc->encoder);
+ 	if (ret)
+ 		return ret;
+-	drm_plane_enable_fb_damage_clips(&dc->pipe.plane);
+ 
+ 	ret = drm_vblank_init(drm, drm->mode_config.num_crtc);
+ 	if (ret)

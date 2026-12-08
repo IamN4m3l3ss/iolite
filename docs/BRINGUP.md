@@ -378,6 +378,31 @@ Known:
 - Mesa 26.3 panfrost/kmsro segfaults destroying its screen; iolite-wm now
   leaves with _exit() (74be2f1).
 
+## AFBC scanout (2026-12-08)
+
+The GF0 IDMA reads Mali's compressed buffers (AFBC), so iolite-wm's frames
+(rendered by panfrost through kmsro into decon dumb buffers) no longer go to
+the panel uncompressed. The driver no longer uses the simple-display-pipe
+(its plane offers only linear); it has its own plane/CRTC/encoder.
+
+- Registers: IN_CON bit 7 (AFBC_EN), header address in BASE_ADDR_Y and _C,
+  SRC_SIZE = full width/height. Nothing selects the AFBC layout.
+- **Recovery is required**: the DMA common block (0x19070000, DT reg
+  "dma-com") RECOVERY_NUM_CTRL resets to 0x7fffffff, and a frame the decoder
+  cannot read then stalls DECON until reboot ("vblank wait timed out", "shadow
+  update stuck"). The driver sets it to 663000 (Samsung: ACLK in kHz) and sets
+  IDMA_RECOVERY_CTRL; a failed frame then shows IDMA_IRQ bit 22.
+- Layouts, tested on the panel with `platform/tools/afbc-test` (run as root
+  with iolite-wm stopped; test 0 linear reference, test n = driver candidate n):
+  only **16x16 sparse** (0x0800000000000041) is right. YTR: wrong colours, no
+  error. Split, 32x8 and tiled (SC): recovery every frame.
+  `exynos9825_decon.afbc` (bitmask, default 1) chooses what the plane offers.
+- Result while scrolling the Monitor (gpu-probe): GPU busy stays ~21 %
+  because devfreq lowers the clock (359 -> 285 MHz average); the work (busy x
+  clock) went down 26 %, the compositor's part 32 %.
+- Client buffers (Qt picks 32x8 split) are not contiguous, so they are still
+  composited, not scanned out directly (needs the DPU SysMMU).
+
 ## Boots without the "bootloader unlocked" warning = charger (LPM) boots (2026-12-07)
 recon/sboot_log.txt holds two stock S-Boot runs. Both fail AVB ("orange"), but:
 - charger plugged into a powered-off phone: `check_pm_status: charger is ok, LPM boot`,

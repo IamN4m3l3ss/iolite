@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: d2s <d2s@localhost>
 Date: Tue, 8 Dec 2026 18:07:29 +0100
-Subject: [PATCH 35/35] brcmfmac: pcie: write host capabilities for BCM4375
+Subject: [PATCH 35/37] brcmfmac: pcie: write host capabilities for BCM4375
 
 BCM4375 firmware (18.41.117, shared rev 7) reads pciedev_shared_t.host_cap.
 With nothing written there it answers ioctls and sends events but never
